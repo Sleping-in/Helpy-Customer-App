@@ -3,7 +3,7 @@
     "name": "Helpy Customer",
     "slug": "helpy-customer",
     "scheme": "helpy",
-    "version": "1.0.0",
+    "version": "1.0.35",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
@@ -11,6 +11,7 @@
       "typedRoutes": true
     },
     "ios": {
+      "buildNumber": "45",
       "supportsTablet": true,
       "usesAppleSignIn": true,
       "bundleIdentifier": "com.sleping.helpy-customer"

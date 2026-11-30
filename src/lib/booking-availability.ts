@@ -75,6 +75,9 @@ export async function getCheckoutAvailability(
     }
   } catch (cause) {
     if (!(cause instanceof HelpyApiError) || cause.status !== 404 || sandboxServerBookings) throw cause
+    if (!localBookingPayments && branchId) {
+      throw new Error('Availability for this branch is unavailable. Try again later.')
+    }
     if ((!localBookingPayments) && (lines.length > 1 || lines[0].quantity > 1)) {
       throw new Error('Availability for multiple services is unavailable. Try again later.')
     }

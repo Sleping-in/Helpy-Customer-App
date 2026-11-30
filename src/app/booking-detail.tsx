@@ -28,7 +28,7 @@ import {
 } from '../lib/helpy-api'
 import { loadInAppBrowser } from '../lib/in-app-browser'
 import { colors, radius, space } from '../lib/theme'
-import { consumeTapCheckout, getTapCheckout, isPendingTapBooking, supportsTapSdk } from '../lib/tap-booking'
+import { consumeTapCheckout, getTapCheckout, isPendingTapBooking, reconcileTapCharge, supportsTapSdk } from '../lib/tap-booking'
 
 type TapAttempt = { bookingId: string; status: 'opening' | 'returned' | 'submitted'; notice?: string }
 const TAP_CHECKOUT_ERROR = 'Tap couldn’t open or complete the payment. Get help with this booking if the issue continues.'
@@ -221,7 +221,12 @@ export default function BookingDetailScreen() {
         }, {
           onReady: () => {},
           onChargeCreated: () => { checkAfterReturn = true },
-          onSuccess: () => returned(undefined, true),
+          onSuccess: result => {
+            returned(undefined, true)
+            if (current.raw.checkout_request_id) {
+              void reconcileTapCharge(id, result).catch(() => { /* The booking also waits for Tap’s webhook. */ })
+            }
+          },
           onClose: () => returned(),
           onError: () => returned(TAP_CHECKOUT_ERROR),
         })

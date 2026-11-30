@@ -1,5 +1,6 @@
 import { useAppLanguage } from '../lib/app-language'
 import { Ionicons } from '@expo/vector-icons'
+import { randomUUID } from 'expo-crypto'
 import { router, useFocusEffect, useLocalSearchParams, useNavigation } from 'expo-router'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native'
@@ -13,7 +14,7 @@ import {
 } from '../lib/booking'
 import { cartItems, getCheckoutAvailability } from '../lib/booking-availability'
 import { localBookingPayments, sandboxServerBookings } from '../lib/booking-config'
-import { confirmSandboxBooking, getDealQuote, getServiceBranches, getServiceDetails, loadAddresses, type CheckoutQuote, type DealQuote, type HomeAddress, type ServiceBranch } from '../lib/helpy-api'
+import { confirmSandboxBooking, getDealQuote, getServiceBranches, getServiceDetails, HelpyApiError, loadAddresses, type CheckoutQuote, type DealQuote, type HomeAddress, type ServiceBranch } from '../lib/helpy-api'
 import { beginAddAddressDraft, consumePendingAddressSelection } from '../lib/address-draft'
 import { hasUserSession, readSelectedAddressId } from '../lib/session'
 import { createTapBooking, getTapBookingTotal, queueTapCheckout } from '../lib/tap-booking'
@@ -64,6 +65,7 @@ export default function CheckoutScreen() {
   const [choice, setChoice] = useState('')
   const [busy, setBusy] = useState(false)
   const paying = useRef(false)
+  const checkoutAttempt = useRef<{ key: string; id: string } | undefined>(undefined)
   const afterSheetDismiss = useRef<(() => void) | undefined>(undefined)
   const [initialError, setInitialError] = useState('')
   const [livePrice, setLivePrice] = useState<{ key: string; totalMinor: number }>()
@@ -149,8 +151,10 @@ export default function CheckoutScreen() {
   const slotKey = `${branchesKey}/${selectedBranch}/${date}/${promoCodeId ?? ''}/${schedule.map(line => line.quantity).join(',')}/${excludedSlot}`
   const currentSlots = slots?.key === slotKey ? slots.values : undefined
   const quote = slots?.key === slotKey ? slots.quote : undefined
-  const onlineAppointment = quote?.digital_booking === true
-    || (localBookingPayments && !sandboxServerBookings && lines.length > 0 && lines.every(line => line.service.bookingTypeId === 2))
+  const onlineAppointment = quote?.digital_booking ?? (lines.length > 0 && lines.every(line => line.service.bookingTypeId === 2))
+  const bookingType = lines[0]?.service.bookingTypeId ?? (Number(lines[0]?.service.raw.booking_type_id) || 1)
+  const atBranch = Boolean(branch && bookingType === 1)
+  const hasLocation = onlineAppointment || atBranch || Boolean(address)
   const liveTotalMinor = count === 1 && livePrice?.key === priceKey ? livePrice.totalMinor : undefined
   const total = liveTotalMinor !== undefined ? liveTotalMinor / 100 : quote ? quote.total_minor / 100 : estimatedTotal
   const slotError = slotFailure?.key === slotKey ? slotFailure.message : ''
@@ -166,11 +170,13 @@ export default function CheckoutScreen() {
   }, [canLoadTimes, date, excludedSlot, promoCodeId, schedule, selectedBranch, slotKey, vendorId])
 
   const chosen = currentSlots?.find(item => item.date === selection?.date && item.slot === selection?.slot)
-  const liveSingleService = !localBookingPayments && count === 1 && !requiresBranch
+  const liveReservation = quote?.tap_checkout === true && Boolean(chosen?.bookingStart && chosen.bookingEnd)
+    && (quote.vendor_branch_id ?? 0) === selectedBranch
+  const liveSingleService = quote?.tap_checkout === undefined && count === 1 && !requiresBranch
   const canContinue = Boolean(chosen && pricesReady && !busy && !branchError && (
     localBookingPayments
-      ? total > 0 && (onlineAppointment || address || branch) && (!sandboxServerBookings || quote && chosen.bookingStart && chosen.bookingEnd)
-      : signedIn && total >= 0 && liveSingleService && (onlineAppointment || address)
+      ? total > 0 && hasLocation && (!sandboxServerBookings || quote && chosen.bookingStart && chosen.bookingEnd)
+      : signedIn && total >= 0 && hasLocation && (liveReservation || liveSingleService)
   ))
 
   function setDay(day: string) {
@@ -199,19 +205,36 @@ export default function CheckoutScreen() {
     setRevision(value => value + 1)
   }
 
+  function showPaymentBooking(id: string, totalMinor: number) {
+    if (!navigation.isFocused()) return
+    clearCheckout(vendorId)
+    queueTapCheckout(id, totalMinor)
+    router.replace({ pathname: '/booking-detail', params: { id } })
+  }
+
   async function openPayment() {
     if (!canContinue || !chosen || paying.current) return
     paying.current = true
     setBusy(true)
     setPaymentNotice('')
     try {
+      if (!localBookingPayments && liveReservation && quote) {
+        // The server revalidates the price and acquires the slot in the same transaction.
+        const key = JSON.stringify([slotKey, chosen.slot, address?.id, quote.total_minor])
+        const attempt = checkoutAttempt.current?.key === key ? checkoutAttempt.current : { key, id: randomUUID() }
+        checkoutAttempt.current = attempt
+        const id = await createTapBooking({ lines, branch, address, onlineAppointment, slot: chosen,
+          totalMinor: quote.total_minor, promoCodeId, requestId: attempt.id })
+        showPaymentBooking(id, quote.total_minor)
+        return
+      }
       const refreshed = await getCheckoutAvailability(vendorId, date, schedule, selectedBranch || undefined, promoCodeId)
       const lastSlot = refreshed.slots.find(item => item.slot === chosen.slot && item.date === chosen.date)
       if (!lastSlot) {
         markTaken(chosen)
         return
       }
-      if ((!localBookingPayments || sandboxServerBookings) && (refreshed.quote?.digital_booking === true) !== onlineAppointment) {
+      if (refreshed.quote?.digital_booking !== undefined && refreshed.quote.digital_booking !== onlineAppointment) {
         setSlots({ key: slotKey, values: refreshed.slots, quote: refreshed.quote })
         setPaymentNotice('Booking details changed. Review them and try again.')
         return
@@ -225,11 +248,8 @@ export default function CheckoutScreen() {
           return
         }
         if (!navigation.isFocused()) return
-        const id = await createTapBooking({ service, address, onlineAppointment, slot: lastSlot, totalMinor, promoCodeId })
-        if (!navigation.isFocused()) return
-        clearCheckout(vendorId)
-        queueTapCheckout(id, totalMinor)
-        router.replace({ pathname: '/booking-detail', params: { id } })
+        const id = await createTapBooking({ lines, address, onlineAppointment, slot: lastSlot, totalMinor, promoCodeId })
+        showPaymentBooking(id, totalMinor)
         return
       }
       if (sandboxServerBookings && refreshed.quote && lastSlot.bookingStart && lastSlot.bookingEnd) {
@@ -239,9 +259,9 @@ export default function CheckoutScreen() {
           return
         }
         const id = await confirmSandboxBooking({
-          services: cartItems(schedule), providerId: vendorId, bookingType: onlineAppointment ? 2 : Number(lines[0].service.raw.booking_type_id) || 1,
-          branchId: selectedBranch || undefined, addressId: onlineAppointment ? undefined : Number(address?.id) || undefined,
-          location: onlineAppointment ? t('Online') : branch?.name || address?.title || t('Services'),
+          services: cartItems(schedule), providerId: vendorId, bookingType: onlineAppointment ? 2 : bookingType,
+          branchId: selectedBranch || undefined, addressId: onlineAppointment || atBranch ? undefined : Number(address?.id) || undefined,
+          location: onlineAppointment ? t('Online') : (atBranch ? branch?.name : address?.title) || t('Services'),
           start: lastSlot.bookingStart, end: lastSlot.bookingEnd, expectedTotalMinor: quote.total_minor, promoCodeId,
         })
         clearCheckout(vendorId)
@@ -265,7 +285,13 @@ export default function CheckoutScreen() {
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : 'Couldn’t check that time. Try again.'
       if (localBookingPayments) setSlotFailure({ key: slotKey, message })
-      else setPaymentNotice(message)
+      else {
+        setPaymentNotice(message)
+        if (liveReservation && cause instanceof HelpyApiError && [400, 422].includes(cause.status)) {
+          setSelection(undefined)
+          setRevision(value => value + 1)
+        }
+      }
     } finally {
       paying.current = false
       setBusy(false)
@@ -371,7 +397,7 @@ export default function CheckoutScreen() {
           <View style={styles.optionIcon}><Ionicons name="laptop-outline" size={22} color={colors.blue} /></View>
           <Text style={ui.label}>{t('Online')}</Text>
         </View> : null}
-        {entries && !requiresBranch && !onlineAppointment && <LocationRow icon="home-outline" label={t('Saved address')}
+        {entries && !atBranch && !onlineAppointment && <LocationRow icon="home-outline" label={t('Saved address')}
           value={address?.title ?? (addressError ? t('Couldn’t load addresses') : t('Choose an address'))}
           onPress={() => openLocation('address', address?.id ?? '')} />}
         <View style={ui.rule} />
@@ -385,12 +411,12 @@ export default function CheckoutScreen() {
     {lines.length ? <BookingFooter>
       {chosen ? <Text style={ui.label}>{dateLabel(chosen.date, { weekday: 'short', day: 'numeric', month: 'short' })} · {timeRange(chosen.slot)}</Text> : null}
       <View style={styles.subtotal}><Text style={ui.copy}>{t('Subtotal')}</Text><Text style={styles.total}>{pricesReady ? money(total) : '—'}</Text></View>
-      {!localBookingPayments && requiresBranch ? <Text style={ui.copy}>{t('Online checkout is unavailable for this branch.')}</Text> : null}
+      {!localBookingPayments && quote?.tap_checkout === false ? <Text style={ui.copy}>{t('This branch requires provider approval to book.')}</Text> : null}
       {paymentNotice ? <Text accessibilityRole="alert" style={ui.copy}>{t(paymentNotice)}</Text> : null}
       {!localBookingPayments && signedIn === false
         ? <BookingButton label={t('Sign in to book')} onPress={() => router.push('/sign-in')} />
         : <BookingButton label={busy ? t('Checking availability…')
-        : sandboxServerBookings ? t('Confirm test booking') : liveSingleService && total === 0 ? t('Confirm booking') : t('Continue to payment')}
+        : sandboxServerBookings ? t('Confirm test booking') : !localBookingPayments && total === 0 ? t('Confirm booking') : t('Continue to payment')}
         disabled={!canContinue} onPress={() => void openPayment()} />}
     </BookingFooter> : null}
     <BookingSheet title={sheet && titles[sheet]}

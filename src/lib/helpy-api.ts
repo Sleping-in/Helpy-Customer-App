@@ -683,6 +683,7 @@ export type CheckoutQuote = {
   duration_minutes: number
   vendor_branch_id: number | null
   digital_booking?: boolean
+  tap_checkout?: boolean
   services: (CheckoutItem & { total_minor: number; duration_minutes: number })[]
 }
 

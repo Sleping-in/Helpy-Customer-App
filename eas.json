@@ -1,4 +1,7 @@
 {
+  "cli": {
+    "appVersionSource": "local"
+  },
   "build": {
     "preview": {
       "distribution": "internal",
@@ -11,7 +14,8 @@
         "env": {
           "HELPY_IOS_APP_STORE": "1",
           "EXPO_PUBLIC_HELPY_API_BASE": "https://admin.helpyapp.tech/api/v1",
-          "EXPO_PUBLIC_HELPY_LOCAL_BOOKINGS": "0"
+          "EXPO_PUBLIC_HELPY_LOCAL_BOOKINGS": "0",
+          "EXPO_PUBLIC_HELPY_TAP_SANDBOX": "0"
         }
       },
       "android": {
@@ -19,7 +23,8 @@
         "env": {
           "HELPY_ANDROID_PLAY_STORE": "1",
           "EXPO_PUBLIC_HELPY_API_BASE": "https://admin.helpyapp.tech/api/v1",
-          "EXPO_PUBLIC_HELPY_LOCAL_BOOKINGS": "0"
+          "EXPO_PUBLIC_HELPY_LOCAL_BOOKINGS": "0",
+          "EXPO_PUBLIC_HELPY_TAP_SANDBOX": "0"
         }
       }
     }

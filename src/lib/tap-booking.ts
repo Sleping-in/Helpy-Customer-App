@@ -1,11 +1,13 @@
 import { Platform } from 'react-native'
-import { dayAfter, isAvailable, type Slot } from './booking'
-import { getBookings, getProfile, getVendorAvailability, HelpyApiError, request, type HelpyBooking, type HomeAddress, type HomeService } from './helpy-api'
+import { dayAfter, isAvailable, type CheckoutLine, type Slot } from './booking'
+import { getBookings, getProfile, getVendorAvailability, HelpyApiError, request, type HelpyBooking, type HomeAddress, type ServiceBranch } from './helpy-api'
 import { hasUserSession, readAccessToken } from './session'
 
 type TapCheckout = { kind: 'hosted'; url: string } | { kind: 'native'; config: Record<string, unknown> } | { kind: 'checking' }
 
 export const supportsTapSdk = Platform.OS === 'ios' || Platform.OS === 'android'
+const tapMode = process.env.EXPO_PUBLIC_HELPY_TAP_SANDBOX === '1' ? 'test' : 'live'
+const paymentUnavailable = 'Tap payment is unavailable for this booking.'
 
 let nextTapCheckout: { bookingId: string; totalMinor: number } | undefined
 
@@ -64,37 +66,57 @@ export function isPendingTapBooking(booking: HelpyBooking) {
     && ['pending', 'قيد الانتظار'].includes(String(payment.payment_status ?? booking.raw.payment_status).toLowerCase())
 }
 
+export async function reconcileTapCharge(bookingId: string, result: string) {
+  let chargeId = result.trim()
+  if (chargeId.startsWith('{')) {
+    const data = record(JSON.parse(chargeId))
+    chargeId = String(data.chargeId ?? data.charge_id ?? record(data.charge).id ?? data.id ?? '')
+  }
+  if (!/^chg_[a-z\d_-]+$/i.test(chargeId)) return
+  await request('tap/reconcile-booking', { json: { booking_id: bookingId, charge_id: chargeId } })
+}
+
 export async function createTapBooking(input: {
-  service: HomeService
+  lines: CheckoutLine[]
+  branch?: ServiceBranch
   address?: HomeAddress
   onlineAppointment?: boolean
   slot: Slot
   totalMinor: number
   promoCodeId?: number
+  requestId?: string
 }) {
-  const { service, address, slot, totalMinor, promoCodeId, onlineAppointment } = input
+  const { lines, branch, address, slot, totalMinor, promoCodeId, onlineAppointment, requestId } = input
+  const service = lines[0]?.service
+  if (!service) throw new Error('Couldn’t load this service.')
+  const branchId = branch?.id ?? 0
   const { start, end } = slotTimes(slot)
-  const addressId = onlineAppointment ? 0 : Number(address?.id)
   const bookingType = onlineAppointment ? 2 : service.bookingTypeId ?? (Number(service.raw.booking_type_id) || 1)
-  if (![service.serviceId, service.categoryId, service.vendorId, service.serviceVendorMapId]
-    .every(id => Number.isSafeInteger(id) && id > 0)
-    || (!onlineAppointment && (!Number.isSafeInteger(addressId) || addressId < 1 || !address?.address))) {
+  const atBranch = branchId > 0 && bookingType === 1
+  const needsAddress = !onlineAppointment && !atBranch
+  const addressId = needsAddress ? Number(address?.id) : 0
+  if (lines.some(line => line.service.vendorId !== service.vendorId || !Number.isSafeInteger(line.quantity) || line.quantity < 1 || line.quantity > 10
+      || ![line.service.serviceId, line.service.categoryId, line.service.vendorId, line.service.serviceVendorMapId]
+        .every(id => Number.isSafeInteger(id) && id > 0))
+    || (needsAddress && (!Number.isSafeInteger(addressId) || addressId < 1 || !address?.address))) {
     throw new Error('Couldn’t load the service or address. Try again.')
   }
   const accessToken = await readAccessToken()
   if (!accessToken || !await hasUserSession()) throw new Error('Your session has expired. Please sign in again.')
 
-  // Recover a pending reservation after a lost response or a return from checkout.
-  const pending = await getBookings(undefined, { status: 5, accessToken })
-  const existing = pending.find(booking =>
-    isPendingTapBooking(booking) && booking.providerId === service.vendorId
-    && booking.services.length === 1 && booking.services[0]?.serviceVendorMapId === service.serviceVendorMapId
-    && bookingTime(booking.appointmentStart) === start && bookingTime(booking.appointmentEnd) === end
-    && Number(record(booking.raw.booking_detail).booking_address_id || 0) === addressId
-    && Number(booking.raw.promo_code_id || 0) === (promoCodeId ?? 0)
-    && amountMinor(booking.price) === totalMinor,
-  )
-  if (existing) return existing.id
+  if (!requestId) {
+    // The older checkout API has no request ID. Recover a pending booking before retrying it.
+    const pending = await getBookings(undefined, { status: 5, accessToken })
+    const existing = pending.find(booking =>
+      isPendingTapBooking(booking) && booking.providerId === service.vendorId
+      && booking.services.length === 1 && booking.services[0]?.serviceVendorMapId === service.serviceVendorMapId
+      && bookingTime(booking.appointmentStart) === start && bookingTime(booking.appointmentEnd) === end
+      && Number(record(booking.raw.booking_detail).booking_address_id || 0) === addressId
+      && Number(booking.raw.promo_code_id || 0) === (promoCodeId ?? 0)
+      && amountMinor(booking.price) === totalMinor,
+    )
+    if (existing) return existing.id
+  }
 
   const profile = await getProfile(accessToken)
   const userName = profile.name || profile.email || profile.phone
@@ -109,34 +131,37 @@ export async function createTapBooking(input: {
         booking_type: bookingType,
         booking_date_time: start,
         booking_end_datetime: end,
-        booking_address_id: onlineAppointment ? undefined : addressId,
-        booking_address: onlineAppointment ? undefined : address?.address,
-        location: onlineAppointment ? 'Online' : address?.title || address?.address,
+        vendor_branch_id: branchId || undefined,
+        booking_address_id: addressId || undefined,
+        booking_address: needsAddress ? address?.address : undefined,
+        location: onlineAppointment ? 'Online' : atBranch ? branch?.name : address?.title || address?.address,
         payment_type: 'online',
         promo_code_id: promoCodeId,
         expected_total_minor: totalMinor,
-        services: [{
+        checkout_request_id: requestId,
+        services: lines.map(({ service: item, quantity }) => ({
           user_id: profile.id,
-          service_id: service.serviceId,
-          provider_id: service.vendorId,
+          service_id: item.serviceId,
+          provider_id: item.vendorId,
           service_type_id: bookingType,
-          category_id: service.categoryId,
-          service_vendor_mapp_id: service.serviceVendorMapId,
-          category_name: service.category,
-          name: service.name,
+          category_id: item.categoryId,
+          service_vendor_mapp_id: item.serviceVendorMapId,
+          category_name: item.category,
+          name: item.name,
           user_name: userName,
-          service_name: service.name,
-          service_type_name: service.name,
-          provider_name: service.provider,
-          quantity: 1,
-        }],
+          service_name: item.name,
+          service_type_name: item.name,
+          provider_name: item.provider,
+          quantity,
+        })),
       },
     })
     if (/^[1-9]\d*$/.test(String(result?.booking_id))) return String(result.booking_id)
   } catch (error) {
     if (!(error instanceof HelpyApiError) || (error.status !== 0 && error.status < 500)) throw error
   }
-  throw new Error('Check My bookings to see whether your reservation was saved before trying again.')
+  throw new Error(requestId ? 'Couldn’t save the booking. Try again.'
+    : 'Check My bookings to see whether your reservation was saved before trying again.')
 }
 
 function safeHttpsUrl(value: unknown): value is string {
@@ -152,25 +177,27 @@ function readCheckout(payload: Record<string, unknown>, booking: HelpyBooking): 
   const charge = record(record(config.transaction).charge)
   const total = amountMinor(booking.price)
 
-  if (payload.gateway !== 'tap' || payload.hasError !== false || payload.mode === 'test' || hosted.live_mode === false
+  if (payload.gateway !== 'tap' || payload.hasError !== false
+    || (payload.mode !== tapMode && !(tapMode === 'live' && payload.mode === undefined))
+    || (typeof hosted.live_mode === 'boolean' && hosted.live_mode !== (tapMode === 'live'))
     || !Number.isSafeInteger(total) || total <= 0 || amountMinor(result.amount) !== total || result.currency !== 'QAR') {
-    throw new Error('Live Tap payment is unavailable for this booking.')
+    throw new Error(paymentUnavailable)
   }
 
   if (result.payUrl || Object.keys(hosted).length > 0) {
-    if (payload.mode !== 'live' && hosted.live_mode !== true) throw new Error('Live Tap payment is unavailable for this booking.')
+    if (payload.mode !== tapMode && hosted.live_mode !== true) throw new Error(paymentUnavailable)
     const status = String(hosted.status ?? result.status ?? '').toUpperCase()
     if (!result.payUrl || ['CAPTURED', 'SUCCESS', 'PAID', 'AUTHORIZED'].includes(status)) return { kind: 'checking' }
-    if (!safeHttpsUrl(result.payUrl)) throw new Error('Live Tap payment is unavailable for this booking.')
+    if (!safeHttpsUrl(result.payUrl)) throw new Error(paymentUnavailable)
     return { kind: 'hosted', url: result.payUrl }
   }
 
-  if (!String(gateway.publicKey ?? '').startsWith('pk_live_') || !gateway.merchantId
+  if (!String(gateway.publicKey ?? '').startsWith(`pk_${tapMode}_`) || !gateway.merchantId
     || typeof config.hashString !== 'string' || !config.hashString
     || order.currency !== 'QAR' || amountMinor(order.amount) !== total || amountMinor(config.amount) !== total
     || String(record(charge.metadata).booking_id) !== booking.id || !record(charge.reference).idempotent
     || !safeHttpsUrl(charge.post) || record(config.transaction).mode !== 'charge') {
-    throw new Error('Live Tap payment is unavailable for this booking.')
+    throw new Error(paymentUnavailable)
   }
   return { kind: 'native', config }
 }
@@ -187,22 +214,23 @@ export async function getTapCheckout(booking: HelpyBooking): Promise<TapCheckout
   const savedCheckout = savedPayload && readCheckout(savedPayload, booking)
   if (savedCheckout?.kind === 'checking') return savedCheckout
 
-  const start = bookingTime(booking.appointmentStart)
-  const service = booking.services[0]
-  if (!start || booking.services.length !== 1 || !service.serviceVendorMapId || !booking.providerId) {
-    throw new Error('Live Tap payment is unavailable for this booking.')
-  }
-  const date = start.slice(0, 10)
-  const slots = await getVendorAvailability(booking.providerId, service.serviceVendorMapId, date)
-  if (!slots.some(slot => isAvailable(slot) && slot.date === date && slot.slot.trim().startsWith(start.slice(11, 16)))) {
-    throw new Error('This time is no longer available. If you’ve already paid, get help with this booking.')
-  }
+  if (!booking.raw.checkout_request_id) {
+    const start = bookingTime(booking.appointmentStart)
+    const service = booking.services[0]
+    if (!start || booking.services.length !== 1 || !service?.serviceVendorMapId || !booking.providerId) {
+      throw new Error(paymentUnavailable)
+    }
+    const date = start.slice(0, 10)
+    const slots = await getVendorAvailability(booking.providerId, service.serviceVendorMapId, date)
+    if (!slots.some(slot => isAvailable(slot) && slot.date === date && slot.slot.trim().startsWith(start.slice(11, 16)))) {
+      throw new Error('This time is no longer available. If you’ve already paid, get help with this booking.')
+    }
 
-  // Tap's idempotency key deduplicates SDK charges for 24 hours.
-  const createdAt = Date.parse(String(payment.created_at ?? booking.raw.created_at ?? ''))
-  const expired = Date.now() - createdAt >= 24 * 60 * 60 * 1000
-  if (expired && savedCheckout?.kind !== 'hosted') throw new Error('This payment session has expired. Get help with this booking.')
-  if (savedCheckout) return savedCheckout
+    const createdAt = Date.parse(String(payment.created_at ?? booking.raw.created_at ?? ''))
+    const expired = Date.now() - createdAt >= 24 * 60 * 60 * 1000
+    if (expired && savedCheckout?.kind !== 'hosted') throw new Error('This payment session has expired. Get help with this booking.')
+    if (savedCheckout) return savedCheckout
+  }
 
   const payload = record(await request('tap/create', { json: { booking_id: booking.id, use_sdk_payment: supportsTapSdk } }))
   // An existing webhook result means Tap has already processed this checkout.

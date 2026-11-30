@@ -1,0 +1,70 @@
+{
+  "expo": {
+    "name": "Helpy Customer",
+    "slug": "helpy-customer",
+    "scheme": "helpy",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "light",
+    "experiments": {
+      "typedRoutes": true
+    },
+    "ios": {
+      "supportsTablet": true,
+      "usesAppleSignIn": true,
+      "bundleIdentifier": "com.sleping.helpy-customer"
+    },
+    "android": {
+      "package": "com.sleping.helpycustomer",
+      "adaptiveIcon": {
+        "backgroundColor": "#0967ff",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "predictiveBackGestureEnabled": false,
+      "permissions": [
+        "android.permission.ACCESS_COARSE_LOCATION",
+        "android.permission.ACCESS_FINE_LOCATION"
+      ]
+    },
+    "web": {
+      "favicon": "./assets/favicon.png"
+    },
+    "plugins": [
+      "expo-router",
+      ["expo-splash-screen", {
+        "backgroundColor": "#0967ff",
+        "image": "./assets/helpy/splash-mark.png",
+        "imageWidth": 112,
+        "resizeMode": "contain"
+      }],
+      "expo-secure-store",
+      "expo-font",
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "Helpy uses your location to find your address and show services near you."
+        }
+      ],
+      "expo-apple-authentication",
+      "expo-asset",
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Helpy uses the photos you choose for your profile and for messages to service providers.",
+          "cameraPermission": false,
+          "microphonePermission": false
+        }
+      ],
+      ["expo-widgets", { "enablePushNotifications": true }]
+    ],
+    "extra": {
+      "router": {},
+      "eas": {
+        "projectId": "e1043843-1a71-48bf-9a1f-7586a573031f"
+      }
+    },
+    "owner": "sleping"
+  }
+}

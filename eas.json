@@ -1,0 +1,27 @@
+{
+  "build": {
+    "preview": {
+      "distribution": "internal",
+      "android": {
+        "buildType": "apk"
+      }
+    },
+    "production": {
+      "ios": {
+        "env": {
+          "HELPY_IOS_APP_STORE": "1",
+          "EXPO_PUBLIC_HELPY_API_BASE": "https://admin.helpyapp.tech/api/v1",
+          "EXPO_PUBLIC_HELPY_LOCAL_BOOKINGS": "0"
+        }
+      },
+      "android": {
+        "buildType": "app-bundle",
+        "env": {
+          "HELPY_ANDROID_PLAY_STORE": "1",
+          "EXPO_PUBLIC_HELPY_API_BASE": "https://admin.helpyapp.tech/api/v1",
+          "EXPO_PUBLIC_HELPY_LOCAL_BOOKINGS": "0"
+        }
+      }
+    }
+  }
+}

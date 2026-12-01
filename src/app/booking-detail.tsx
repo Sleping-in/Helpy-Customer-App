@@ -2,9 +2,10 @@ import { useAppLanguage } from '../lib/app-language'
 import { Ionicons } from '@expo/vector-icons'
 import { router, useFocusEffect, useLocalSearchParams, useNavigation, type NativeStackNavigationProp } from 'expo-router'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { ActivityIndicator, AppState, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, TurboModuleRegistry, View } from 'react-native'
+import { ActivityIndicator, AppState, LayoutAnimation, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, TurboModuleRegistry, View } from 'react-native'
 import { SafeAreaView } from 'react-native-safe-area-context'
 import { BookingFeedbackSheet } from '../components/booking/BookingFeedbackSheet'
+import { useReducedMotion } from '../components/auth/useReducedMotion'
 import { BookingSheet } from '../components/booking/BookingSheet'
 import { BookingStatusHero, BookingStatusSkeleton } from '../components/booking/BookingStatus'
 import { BookingSummary } from '../components/booking/BookingSummary'
@@ -16,7 +17,8 @@ import { ServiceTypeTag } from '../components/ServiceTypeTag'
 import { hasProviderChat, useBookingChats } from '../lib/booking-chat'
 import { TimePicker } from '../components/booking/TimePicker'
 import {
-  dateLabel, dayAfter, money, timeRange, today, updateBookingFeedItem, updateLocalBooking, useBookingFeed, useLocalBookings, type Slot,
+  dateLabel, dayAfter, money, subscribeBookingUpdates, timeRange, today, updateBookingFeedItem, updateLocalBooking, useBookingFeed,
+  useLocalBookings, type Slot,
 } from '../lib/booking'
 import { getCheckoutAvailability } from '../lib/booking-availability'
 import { localBookingPayments } from '../lib/booking-config'
@@ -35,6 +37,7 @@ const TAP_CHECKOUT_ERROR = 'Tap couldn’t open or complete the payment. Get hel
 
 export default function BookingDetailScreen() {
   const { t, direction, language, rtl } = useAppLanguage()
+  const reduceMotion = useReducedMotion()
   const { id } = useLocalSearchParams<{ id?: string }>()
   const navigation = useNavigation<NativeStackNavigationProp<{ 'booking-detail': undefined }>>()
   const [item, setItem] = useState<HelpyBooking>()
@@ -99,21 +102,40 @@ export default function BookingDetailScreen() {
 
   const trackedBookingState = tracking
     ? `${tracking.booking_status}/${tracking.active}/${tracking.scheduled_at ?? ''}` : ''
+  const statusPoll = requested ? 5000
+    : (status === 'confirmed' || status === 'in-progress') && (!tracking?.active || trackingStale) ? 8000 : undefined
+  const pollInterval = pendingTap && waitingForTap ? checkingTap ? 3000 : 12000 : statusPoll
 
   useFocusEffect(useCallback(() => {
     if (localId) return
     if (!id) { setError('This booking is unavailable.'); return }
     focusedBookingId.current = id
     let active = true
-    let loading = false
+    let pending: AbortController | undefined
+    let refreshAgain = false
+    let displayedStatus = status
     if (revision || trackedBookingState) setError('')
-    function refresh() {
-      if (!id || loading || changing.current) return
-      loading = true
+    function refresh(urgent = false) {
+      if (!id || !active || changing.current || AppState.currentState === 'background') return
+      if (pending) {
+        refreshAgain ||= urgent
+        return
+      }
+      const controller = new AbortController()
+      pending = controller
+      const timeout = setTimeout(() => controller.abort(), 12000)
       const version = changeVersion.current
-      void getBookingDetails(id, language).then(result => {
+      void getBookingDetails(id, language, controller.signal).then(result => {
         if (!active || version !== changeVersion.current) return
-        if (result) {
+        if (result?.id === id) {
+          const nextStatus = bookingStatus(result)
+          if (displayedStatus && nextStatus !== displayedStatus && !reduceMotion && Platform.OS !== 'web') {
+            LayoutAnimation.configureNext({
+              duration: 230,
+              update: { type: LayoutAnimation.Types.easeInEaseOut },
+            })
+          }
+          displayedStatus = nextStatus
           setItem(current => ({ ...result, reviewed: result.reviewed || (current?.id === result.id && current.reviewed) }))
           updateBookingFeedItem(result)
           setError('')
@@ -121,9 +143,17 @@ export default function BookingDetailScreen() {
       }).catch(() => {
         if (active && version === changeVersion.current) setError('Check your connection and try again.')
       })
-        .finally(() => { loading = false })
+        .finally(() => {
+          clearTimeout(timeout)
+          pending = undefined
+          if (refreshAgain) {
+            refreshAgain = false
+            refresh()
+          }
+        })
     }
     refresh()
+    const stopListening = subscribeBookingUpdates(id, () => refresh(true))
     const subscription = AppState.addEventListener('change', state => {
       if (state !== 'active') return
       refresh()
@@ -132,19 +162,21 @@ export default function BookingDetailScreen() {
         if (pendingTap) setCheckingTapFor(id)
       }
     })
-    const poll = pendingTap && waitingForTap ? setInterval(() => {
+    const poll = pollInterval ? setInterval(() => {
       if (AppState.currentState === 'active') refresh()
-    }, checkingTap ? 3000 : 12000) : undefined
+    }, pollInterval) : undefined
     const stop = pendingTap && checkingTap
       ? setTimeout(() => setCheckingTapFor(current => current === id ? undefined : current), 36000) : undefined
     return () => {
       active = false
       focusedBookingId.current = undefined
+      pending?.abort()
+      stopListening()
       subscription.remove()
       clearInterval(poll)
       clearTimeout(stop)
     }
-  }, [checkingTap, id, language, localId, pendingTap, revision, trackedBookingState, waitingForTap]))
+  }, [checkingTap, id, language, localId, pendingTap, pollInterval, reduceMotion, revision, status, trackedBookingState]))
 
   const checkTapStatus = useCallback(() => {
     setCheckingTapFor(id)

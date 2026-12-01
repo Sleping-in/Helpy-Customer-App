@@ -3,7 +3,7 @@ import { router, useGlobalSearchParams, usePathname } from 'expo-router'
 import { useEffect, useRef } from 'react'
 import { Alert, AppState } from 'react-native'
 import { appText, getAppLanguage } from '../lib/app-language'
-import { refreshBookingFeed } from '../lib/booking'
+import { notifyBookingUpdate, refreshBookingFeed } from '../lib/booking'
 import { bookingChatNotification } from '../lib/chat'
 import { useBookingChats } from '../lib/booking-chat'
 import { hasNativeFirebase, loadPushClient, syncPushRegistration } from '../lib/firebase-push'
@@ -38,11 +38,13 @@ export function FirebaseScreenTracking() {
 export function FirebaseBookingNotifications() {
   const { refresh: refreshChats } = useBookingChats()
   const pathname = usePathname()
-  const { bookingId } = useGlobalSearchParams<{ bookingId?: string }>()
+  const { bookingId, id: detailId } = useGlobalSearchParams<{ bookingId?: string; id?: string }>()
   const openChat = useRef<string | undefined>(undefined)
+  const openBooking = useRef<string | undefined>(undefined)
   useEffect(() => {
     openChat.current = pathname === '/messages' ? bookingId : undefined
-  }, [pathname, bookingId])
+    openBooking.current = pathname === '/booking-detail' ? detailId : undefined
+  }, [pathname, bookingId, detailId])
   useEffect(() => {
     let active = true
     let lastOpened: string | undefined
@@ -69,7 +71,10 @@ export function FirebaseBookingNotifications() {
       const id = String(message.data?.booking_id ?? '')
       if (/^[1-9]\d*$/.test(id) && message.data?.notification_type === bookingChatNotification) {
         if (openChat.current !== id) router.push({ pathname: '/messages', params: { bookingId: id } })
-      } else if (/^[1-9]\d*$/.test(id)) router.push({ pathname: '/booking-detail', params: { id } })
+      } else if (/^[1-9]\d*$/.test(id)) {
+        if (openBooking.current === id) notifyBookingUpdate(id)
+        else router.navigate({ pathname: '/booking-detail', params: { id } })
+      }
       else router.push('/notifications')
     }
 
@@ -86,15 +91,20 @@ export function FirebaseBookingNotifications() {
       const onOpen = sdk.onNotificationOpenedApp(messaging, message => { void open(message).catch(() => undefined) })
       const onToken = sdk.onTokenRefresh(messaging, () => { void syncPushRegistration().catch(() => undefined) })
       const onReceive = sdk.onMessage(messaging, async message => {
-        if (!message.notification || !await belongsToSession(message)) return
+        if (!await belongsToSession(message)) return
+        const id = String(message.data?.booking_id ?? '')
         if (message.data?.notification_type === bookingChatNotification) {
           refreshChats()
-          if (openChat.current === String(message.data.booking_id)) return
+          if (openChat.current === id) return
+        } else if (/^[1-9]\d*$/.test(id)) {
+          notifyBookingUpdate(id)
+          if (openBooking.current === id) return
         }
         const language = await getAppLanguage()
-        if (/^[1-9]\d*$/.test(String(message.data?.booking_id ?? ''))) {
+        if (/^[1-9]\d*$/.test(id)) {
           void refreshBookingFeed(() => getBookings(language), language)
         }
+        if (!message.notification) return
         Alert.alert(message.notification.title || 'Helpy', message.notification.body || '', [
           { text: appText(language, 'Dismiss'), style: 'cancel' },
           { text: appText(language, 'View'), onPress: () => { void open(message).catch(() => undefined) } },

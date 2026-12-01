@@ -26,7 +26,9 @@ export default function RootLayout() {
           <Stack.Screen name="splash" options={{ animation: 'none', contentStyle: { backgroundColor: colors.blue } }} />
           <Stack.Screen name="(auth)" />
           <Stack.Screen name="service-detail" options={{ presentation: 'transparentModal', animation: 'none', gestureEnabled: false, contentStyle: { backgroundColor: 'transparent' } }} />
-          <Stack.Screen name="booking-detail" options={{ animationTypeForReplace: 'push' }} />
+          <Stack.Screen name="booking-detail"
+            dangerouslySingular={(_, params) => typeof params.id === 'string' ? params.id : undefined}
+            options={{ animationTypeForReplace: 'push' }} />
           <Stack.Screen name="business-detail" options={{ animationTypeForReplace: 'push' }} />
         </Stack>
       </BookingChatProvider>

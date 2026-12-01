@@ -978,9 +978,11 @@ export async function getBookings(locale?: AppLanguage, options: { status?: numb
   return rows.map(row => mapBooking(row, language))
 }
 
-export async function getBookingDetails(id: string, locale?: AppLanguage) {
+export async function getBookingDetails(id: string, locale?: AppLanguage, signal?: AbortSignal) {
   const language = locale ?? await getAppLanguage()
-  const rows = await request<Record<string, unknown>[]>('get-booking-details', { language, query: { booking_id: id, serviceSetupImageSize: '375_240', userImageSize: '100_100' } })
+  const rows = await request<Record<string, unknown>[]>('get-booking-details', {
+    language, signal, query: { booking_id: id, serviceSetupImageSize: '375_240', userImageSize: '100_100' },
+  })
   return rows[0] ? mapBooking(rows[0], language) : undefined
 }
 

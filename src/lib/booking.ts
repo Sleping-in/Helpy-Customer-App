@@ -43,6 +43,7 @@ let bookings: LocalBooking[] = []
 let nextBookingId = 0
 let expiryTimer: ReturnType<typeof setTimeout> | undefined
 const listeners = new Set<() => void>()
+const bookingUpdateListeners = new Set<(id: string) => void>()
 
 function subscribe(listener: () => void) {
   listeners.add(listener)
@@ -130,6 +131,16 @@ export function useBookingSession() {
 
 export function useBookingFeed() {
   return useSyncExternalStore(subscribe, () => bookingFeed, () => initialFeed)
+}
+
+export function notifyBookingUpdate(id: string) {
+  bookingUpdateListeners.forEach(listener => listener(id))
+}
+
+export function subscribeBookingUpdates(id: string, refresh: () => void) {
+  const listener = (updatedId: string) => { if (updatedId === id) refresh() }
+  bookingUpdateListeners.add(listener)
+  return () => { bookingUpdateListeners.delete(listener) }
 }
 
 export function refreshBookingFeed(load: () => Promise<HelpyBooking[]>, language = currentAppLanguage()) {

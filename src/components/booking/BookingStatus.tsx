@@ -79,34 +79,36 @@ export function BookingStatusHero({ booking, tracking }: { booking: HelpyBooking
   const artSize = Math.min(222, width * 0.53, width - textWidth - space.xl)
   const art = artSize >= 88 ? style.art : undefined
   const reduceMotion = useReducedMotion()
-  const [artOffset] = useState(() => new Animated.Value(0))
+  const [statusOffset] = useState(() => new Animated.Value(0))
 
   useEffect(() => {
-    if (reduceMotion || !art) {
-      artOffset.setValue(0)
+    if (reduceMotion) {
+      statusOffset.setValue(0)
       return
     }
-    artOffset.setValue(9)
-    const entrance = Animated.timing(artOffset, {
+    statusOffset.setValue(9)
+    const entrance = Animated.timing(statusOffset, {
       toValue: 0, duration: 240, easing: Easing.out(Easing.cubic), useNativeDriver: true,
     })
     entrance.start()
     return () => entrance.stop()
-  }, [art, artOffset, reduceMotion])
+  }, [art, reduceMotion, statusOffset, style.title])
 
   return <View style={styles.hero}>
     <View pointerEvents="none" style={styles.wave} />
-    <View style={styles.heroCopy}>
+    <Animated.View style={[styles.heroCopy, {
+      transform: [{ translateY: statusOffset.interpolate({ inputRange: [0, 9], outputRange: [0, 4] }) }],
+    }]}>
       <View style={styles.icon}>
         <Ionicons name={status === 'confirmed' && !trackingAppearance ? 'checkmark' : style.icon} size={28}
           color={status === 'requested' ? colors.blue : style.ink} accessible={false} />
       </View>
-      <Text accessibilityRole="header" style={styles.title}>
+      <Text accessibilityRole="header" accessibilityLiveRegion="polite" style={styles.title}>
         {t(status === 'other' && !trackingAppearance ? booking.status : style.title)}
       </Text>
-    </View>
+    </Animated.View>
     {art ? <Animated.View pointerEvents="none"
-      style={[styles.art, { width: artSize, transform: [{ translateY: artOffset }] }]}>
+      style={[styles.art, { width: artSize, transform: [{ translateY: statusOffset }] }]}>
       <Image accessible={false} source={art} resizeMode="contain"
         style={[styles.image, { width: artSize, height: artSize }]} />
     </Animated.View> : null}

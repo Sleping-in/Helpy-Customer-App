@@ -5,7 +5,7 @@
     "scheme": "helpy",
     "version": "1.0.35",
     "orientation": "portrait",
-    "icon": "./assets/icon.png",
+    "icon": "./assets/helpy/launcher/icon.png",
     "userInterfaceStyle": "light",
     "experiments": {
       "typedRoutes": true
@@ -19,9 +19,9 @@
     "android": {
       "package": "com.sleping.helpycustomer",
       "adaptiveIcon": {
-        "backgroundColor": "#0967ff",
-        "foregroundImage": "./assets/android-icon-foreground.png",
-        "monochromeImage": "./assets/android-icon-monochrome.png"
+        "backgroundColor": "#ffffff",
+        "foregroundImage": "./assets/helpy/launcher/android-foreground.png",
+        "monochromeImage": "./assets/helpy/launcher/android-monochrome.png"
       },
       "predictiveBackGestureEnabled": false,
       "permissions": [
@@ -35,9 +35,9 @@
     "plugins": [
       "expo-router",
       ["expo-splash-screen", {
-        "backgroundColor": "#0967ff",
-        "image": "./assets/helpy/splash-mark.png",
-        "imageWidth": 112,
+        "backgroundColor": "#ffffff",
+        "image": "./assets/helpy/launcher/mark.png",
+        "imageWidth": 152,
         "resizeMode": "contain"
       }],
       "expo-secure-store",

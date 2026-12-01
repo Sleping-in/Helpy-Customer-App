@@ -22,8 +22,8 @@ export default function RootLayout() {
         <BookingActivitySync />
         <FirebaseScreenTracking />
         <Stack screenOptions={{ headerShown: false, animation: reduceMotion ? 'none' : animation, gestureEnabled: true }}>
-          <Stack.Screen name="index" options={{ animation: 'none', contentStyle: { backgroundColor: colors.blue } }} />
-          <Stack.Screen name="splash" options={{ animation: 'none', contentStyle: { backgroundColor: colors.blue } }} />
+          <Stack.Screen name="index" options={{ animation: 'none', contentStyle: { backgroundColor: colors.white } }} />
+          <Stack.Screen name="splash" options={{ animation: 'none', contentStyle: { backgroundColor: colors.white } }} />
           <Stack.Screen name="(auth)" />
           <Stack.Screen name="service-detail" options={{ presentation: 'transparentModal', animation: 'none', gestureEnabled: false, contentStyle: { backgroundColor: 'transparent' } }} />
           <Stack.Screen name="booking-detail"

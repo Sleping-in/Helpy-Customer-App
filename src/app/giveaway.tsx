@@ -1,7 +1,7 @@
 import { router, useIsFocused } from 'expo-router'
 import { StatusBar } from 'expo-status-bar'
 import { useEffect, useState } from 'react'
-import { AppState, FlatList, Image, StyleSheet, Text, useWindowDimensions, View } from 'react-native'
+import { AppState, FlatList, Image, RefreshControl, StyleSheet, Text, useWindowDimensions, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { AccountLoading, AccountNotice } from '../components/account/AccountUI'
 import { goBack, RoundButton } from '../components/booking/BookingUI'
@@ -53,6 +53,7 @@ function Leaderboard() {
       <View style={[styles.statusInset, { height: top }]} />
       {ready ? (
         <>
+          <View pointerEvents="none" style={styles.refreshBackdrop} />
           <FlatList
             data={data.leaders.slice(3)}
             keyExtractor={row => String(row.rank)}
@@ -65,9 +66,11 @@ function Leaderboard() {
               </>
             }
             ListEmptyComponent={!data.leaders.length ? <AccountNotice icon="ticket-outline" title={t('No entries yet')} /> : null}
-            contentContainerStyle={{ paddingBottom: showFooter ? space.sm : bottom + space.lg }}
-            refreshing={refreshing}
-            onRefresh={() => void load(true)}
+            contentContainerStyle={[styles.listContent, { paddingBottom: showFooter ? space.sm : bottom + space.lg }]}
+            refreshControl={
+              <RefreshControl refreshing={refreshing} onRefresh={() => void load(true)}
+                tintColor={colors.white} colors={[heroBlue]} progressBackgroundColor={colors.white} />
+            }
           />
           {showFooter ? (
             <View style={[styles.footer, { paddingBottom: bottom + space.sm }]}>
@@ -223,6 +226,9 @@ function RankRow({ rank, name, entries, isYou, variant = 'row' }: {
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.white },
   statusInset: { backgroundColor: heroBlue },
+  // The white content moves with the list, exposing blue at the top when pulled.
+  refreshBackdrop: { position: 'absolute', top: 0, start: 0, end: 0, height: '50%', backgroundColor: heroBlue },
+  listContent: { flexGrow: 1, backgroundColor: colors.white },
   hero: { backgroundColor: heroBlue, overflow: 'hidden' },
   heroNav: { paddingHorizontal: space.lg, paddingTop: space.sm, zIndex: 1 },
   heroBody: { justifyContent: 'center', paddingHorizontal: space.lg, paddingBottom: 71, paddingTop: space.sm },

@@ -76,18 +76,18 @@ export default function WelcomeScreen() {
           <View style={styles.actions}>
             <AuthButton label={t('Sign in')} disabled={busy} onPress={() => router.push('/sign-in')} />
             <AuthButton label={t('Create an account')} disabled={busy} outline onPress={() => router.push('/sign-up')} />
-            {Platform.OS === 'ios' ? <>
+            {appleAvailable ? <>
               <View style={styles.divider}>
                 <View style={styles.line} /><Text style={styles.or}>{t('or')}</Text><View style={styles.line} />
               </View>
-              {appleAvailable && (busy
+              {busy
                 ? <AuthButton label={t('Continue with Apple')} neutral busy />
                 : <AppleAuthenticationButton
                   buttonType={AppleAuthenticationButtonType.CONTINUE}
                   buttonStyle={AppleAuthenticationButtonStyle.WHITE_OUTLINE}
                   cornerRadius={24}
                   style={styles.appleButton}
-                  onPress={continueWithApple} />)}
+                  onPress={continueWithApple} />}
             </> : null}
             <AuthErrorNotice notice={notice} onRetry={continueWithApple} />
           </View>

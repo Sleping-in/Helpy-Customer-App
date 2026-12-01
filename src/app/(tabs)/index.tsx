@@ -1,7 +1,7 @@
 import { useAppLanguage } from '../../lib/app-language'
 import { CartPill, nativeCartDock } from '../../components/booking/CartPill'
 import { HomeBookingCard } from '../../components/booking/HomeBookingCard'
-import { useActiveCheckoutVendor } from '../../lib/booking'
+import { useActiveCheckoutVendor, useBookingSession } from '../../lib/booking'
 import { bookingRepeatTarget, latestRepeatBooking, nextActiveBooking } from '../../lib/booking-status'
 import { useBookingRecords, useRefreshBookingsOnFocus } from '../../lib/use-booking-records'
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons'
@@ -13,6 +13,7 @@ import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
 import { BusinessCard } from '../../components/BusinessCard'
 import { CategoryBrowser } from '../../components/CategoryBrowser'
 import { BottomSheet } from '../../components/BottomSheet'
+import { LaunchPoster } from '../../components/LaunchPoster'
 import { ServiceListingCard } from '../../components/ServiceListingCard'
 import { beginAddAddressDraft, beginEditAddressDraft, consumePendingAddressSelection } from '../../lib/address-draft'
 import { useDiscoveryCategory } from '../../lib/discovery-category'
@@ -80,6 +81,7 @@ export default function HomeScreen() {
   const repeatTarget = bookingRepeatTarget(lastBooking, true)
   useRefreshBookingsOnFocus()
   const activeCheckout = useActiveCheckoutVendor()
+  const session = useBookingSession()
   const isFocused = useIsFocused()
   const insets = useSafeAreaInsets()
   const { width: viewportWidth } = useWindowDimensions()
@@ -99,7 +101,7 @@ export default function HomeScreen() {
   const [deals, setDeals] = useState<HomeDeal[]>([])
   const [addresses, setAddresses] = useState<HomeAddress[]>([])
   const [selectedAddress, setSelectedAddress] = useState<HomeAddress | undefined>()
-  const [locationOpen, setLocationOpen] = useState(false)
+  const [locationSheet, setLocationSheet] = useState<'closed' | 'open' | 'closing'>('closed')
   const [notificationUnread, setNotificationUnread] = useState(false)
   const [query, setQuery] = useState('')
   const [activeBanner, setActiveBanner] = useState(0)
@@ -174,11 +176,12 @@ export default function HomeScreen() {
     } })
   }
 
-  const closeLocation = () => setLocationOpen(false)
+  const closeLocation = () => setLocationSheet('closing')
   const runLocationAction = useCallback(() => {
     const action = afterLocationDismiss.current
     afterLocationDismiss.current = undefined
     action?.()
+    setLocationSheet('closed')
   }, [])
 
   function closeLocationThen(action: () => void) {
@@ -305,7 +308,7 @@ export default function HomeScreen() {
     </View>
   )
 
-  const renderLocationSheet = () => <BottomSheet visible={locationOpen} onClose={closeLocation} onDismiss={runLocationAction}
+  const renderLocationSheet = () => <BottomSheet visible={locationSheet === 'open'} onClose={closeLocation} onDismiss={runLocationAction}
     backdropLabel={t('Close Location Picker')} style={[styles.locationSheet, { direction, paddingBottom: Math.max(insets.bottom, space.xl) }]}>
     <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={styles.sheetHandle} />
     <ScrollView contentContainerStyle={styles.sheetScroll} showsVerticalScrollIndicator={false}>
@@ -338,7 +341,7 @@ export default function HomeScreen() {
     {isFocused ? <StatusBar style="dark" /> : null}
     <Animated.ScrollView contentContainerStyle={styles.scrollContent} keyboardShouldPersistTaps="handled" refreshControl={<RefreshControl colors={[BLUE]} onRefresh={() => void refreshHome()} refreshing={refreshing} tintColor={BLUE} />} showsVerticalScrollIndicator={false} stickyHeaderIndices={[1]}>
       <View style={styles.topHeader}>
-        <Pressable accessibilityRole="button" accessibilityLabel={t('Choose a Location')} accessibilityHint={t('Opens your saved addresses')} onPress={() => setLocationOpen(true)} style={({ pressed }) => [styles.locationButton, pressed && styles.pressed]}>
+        <Pressable accessibilityRole="button" accessibilityLabel={t('Choose a Location')} accessibilityHint={t('Opens your saved addresses')} onPress={() => setLocationSheet('open')} style={({ pressed }) => [styles.locationButton, pressed && styles.pressed]}>
           <View style={styles.locationTagRow}><Text numberOfLines={1} ellipsizeMode="tail" style={styles.locationTag}>{selectedAddress?.title || t('Choose a Location')}</Text></View>
           <View style={styles.locationAddressRow}><Text numberOfLines={1} ellipsizeMode="tail" style={styles.locationAddress}>{selectedAddress?.address || t('Add your preferred address')}</Text><Ionicons name="chevron-down" size={20} color={INK} /></View>
         </Pressable>
@@ -412,6 +415,7 @@ export default function HomeScreen() {
       </View>
     </Animated.ScrollView>
     {renderLocationSheet()}
+    {isFocused && !loading && !error && !query && locationSheet === 'closed' ? <LaunchPoster key={`${session}:${language}`} /> : null}
     {!nativeCartDock ? <CartPill vendorId={activeCheckout} active={isFocused} /> : null}
   </SafeAreaView>
 }

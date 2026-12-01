@@ -11,9 +11,10 @@ import { ADDRESS_TYPES } from './AddressTypeStep'
 import { OptionPickerModal } from './OptionPickerModal'
 
 type TextKey = 'name' | 'building' | 'street' | 'zone' | 'floor' | 'apartment' | 'landmark' | 'notes'
-type RequiredKey = 'street' | 'zone' | 'stateId' | 'cityId'
+type RequiredKey = 'building' | 'street' | 'zone' | 'stateId' | 'cityId'
 
 const REQUIRED_LABELS: Record<RequiredKey, string> = {
+  building: 'Building No',
   street: 'Street',
   zone: 'Zone',
   stateId: 'Municipality',
@@ -21,6 +22,7 @@ const REQUIRED_LABELS: Record<RequiredKey, string> = {
 }
 
 const REQUIRED_MESSAGES: Record<RequiredKey, string> = {
+  building: 'Enter the building number.',
   street: 'Enter the Qatar street number.',
   zone: 'Enter the Qatar zone number.',
   stateId: 'Choose a municipality.',
@@ -117,9 +119,13 @@ export function AddressDetailsStep({ form, onChange, onChangeType, onSave, savin
         <View style={styles.row}>
           <AddressField
             autofilled={form.autofilled.building === true}
+            error={fieldError('building')}
             label="Building No"
+            maxLength={255}
+            onBlur={touch1('building')}
             onChangeText={value => setText('building', value)}
-            placeholder="Optional"
+            placeholder="e.g. 12"
+            required
             value={form.building}
           />
           <View style={styles.gap} />

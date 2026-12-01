@@ -224,6 +224,10 @@ export default function HomeScreen() {
 
   const openBanner = (banner: HomeBanner) => {
     const type = banner.targetType || (banner.serviceId ? 'service' : '')
+    if (type === 'giveaway') {
+      router.push('/giveaway')
+      return
+    }
     if (type === 'url' && banner.redirectUrl && /^https?:\/\//i.test(banner.redirectUrl)) {
       void Linking.openURL(banner.redirectUrl)
       return

@@ -426,7 +426,7 @@ export default function AddAddressScreen() {
 
   // ===== save =====
   const save = async () => {
-    if (!form.street.trim() || !form.zone.trim() || !form.stateId || !form.cityId) return
+    if (!form.building.trim() || !form.street.trim() || !form.zone.trim() || !form.stateId || !form.cityId) return
     setSaving(true)
     setSaveError('')
     try {

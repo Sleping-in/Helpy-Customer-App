@@ -89,7 +89,7 @@ export type HelpyAddressInput = {
   stateId: number
   cityId: number
   countryId?: number
-  buildingNumber?: string
+  buildingNumber: string
   zone?: string
   street?: string
   floor?: string
@@ -434,7 +434,7 @@ export function getCachedHomeBusiness(vendorId: number) {
 async function fetchHomeData(language: AppLanguage): Promise<HomeData> {
   const categories = await loadCategories(undefined, language)
   const [bannerRows, addressRows, notifications, topProviders, dealRows, featuredRows, ...servicePages] = await Promise.all([
-    catalogRequest<Record<string, unknown>[]>('get-banner-list', { language }),
+    catalogRequest<Record<string, unknown>[]>('get-banner-list', { language, query: { include_giveaway: 1 } }),
     request<Record<string, unknown>[]>('get-addresses', { language }).catch(() => []),
     request<unknown[]>('get-notification-history-list', { language }).catch(() => []),
     catalogRequest<Record<string, unknown>[]>('get-top-service-provider-list', {

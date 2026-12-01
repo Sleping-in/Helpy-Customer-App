@@ -76,7 +76,7 @@ export default function WelcomeScreen() {
           <View style={styles.actions}>
             <AuthButton label={t('Sign in')} disabled={busy} onPress={() => router.push('/sign-in')} />
             <AuthButton label={t('Create an account')} disabled={busy} outline onPress={() => router.push('/sign-up')} />
-            {Platform.OS !== 'android' ? <>
+            {Platform.OS === 'ios' ? <>
               <View style={styles.divider}>
                 <View style={styles.line} /><Text style={styles.or}>{t('or')}</Text><View style={styles.line} />
               </View>
@@ -88,11 +88,6 @@ export default function WelcomeScreen() {
                   cornerRadius={24}
                   style={styles.appleButton}
                   onPress={continueWithApple} />)}
-              <AuthButton label={t('Continue with Google')} neutral>
-                <View accessible={false} style={styles.googleIcon}>
-                  <Image source={require('../../../assets/helpy/google-sign-in.png')} style={styles.googleImage} />
-                </View>
-              </AuthButton>
             </> : null}
             <AuthErrorNotice notice={notice} onRetry={continueWithApple} />
           </View>
@@ -115,6 +110,4 @@ const styles = StyleSheet.create({
   line: { flex: 1, backgroundColor: '#d6d9df', height: StyleSheet.hairlineWidth },
   or: { color: '#565c65', fontWeight: '600' },
   appleButton: { width: '100%', height: 48 },
-  googleIcon: { width: 22, height: 22, overflow: 'hidden', alignItems: 'center', justifyContent: 'center' },
-  googleImage: { width: 57, height: 57 },
 })

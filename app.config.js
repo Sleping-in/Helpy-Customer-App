@@ -2,12 +2,37 @@ const { existsSync, readFileSync } = require('node:fs')
 const { copyFile, mkdir } = require('node:fs/promises')
 const { resolve } = require('node:path')
 const plist = require('@expo/plist').default
-const { withDangerousMod } = require('expo/config-plugins')
+const { withDangerousMod, withXcodeProject } = require('expo/config-plugins')
 
 const notificationIcon = './assets/helpy/booking/activity-logo.png'
 const storeIosBundleId = 'com.pass.helpyUser'
 const storeFirebaseFilename = 'GoogleService-Info.production.plist'
 const storeAndroidPackage = 'com.pass.helpy_user'
+const iosDsymBuildPhase = 'Copy prebuilt iOS dSYMs'
+
+function withIosDsymBuildPhase(config) {
+  return withXcodeProject(config, config => {
+    const project = config.modResults
+    const phases = project.hash.project.objects.PBXShellScriptBuildPhase ?? {}
+    const exists = Object.values(phases).some(
+      phase => phase && phase.name?.includes(iosDsymBuildPhase),
+    )
+    if (!exists) {
+      project.addBuildPhase(
+        [],
+        'PBXShellScriptBuildPhase',
+        iosDsymBuildPhase,
+        project.getFirstTarget().uuid,
+        {
+          shellPath: '/bin/bash',
+          shellScript: '"$SRCROOT/../scripts/copy-prebuilt-ios-dsyms.sh"\n',
+          alwaysOutOfDate: true,
+        },
+      )
+    }
+    return config
+  })
+}
 
 function withAndroidNotificationIcon(config) {
   return withDangerousMod(config, ['android', async mod => {
@@ -56,16 +81,11 @@ function withStoreAndroidFirebase(config) {
 }
 
 module.exports = ({ config }) => {
-  const googleIosClient = process.env.EXPO_PUBLIC_HELPY_GOOGLE_IOS_CLIENT_ID
-  const googleIosScheme = googleIosClient
-    ? googleIosClient.split('.').reverse().join('.')
-    : undefined
-
   const localBookingPayments = process.env.EXPO_PUBLIC_HELPY_LOCAL_BOOKINGS === '1'
   const androidGoogleMapsApiKey = process.env.HELPY_ANDROID_MAPS_API_KEY?.trim()
   const storeIos = process.env.HELPY_IOS_APP_STORE === '1'
   const storeAndroid = process.env.HELPY_ANDROID_PLAY_STORE === '1'
-  const storeAndroidVersionCode = Number(process.env.HELPY_ANDROID_VERSION_CODE)
+  const storeAndroidVersionCode = Number(process.env.HELPY_ANDROID_VERSION_CODE ?? config.android?.versionCode)
   if (storeAndroid && (!Number.isInteger(storeAndroidVersionCode) || storeAndroidVersionCode < 1 || storeAndroidVersionCode > 2_100_000_000)) {
     throw new Error('Set HELPY_ANDROID_VERSION_CODE to an integer higher than the latest version code in Play Console.')
   }
@@ -74,6 +94,11 @@ module.exports = ({ config }) => {
     storeIos ? storeFirebaseFilename : 'GoogleService-Info.plist',
   )
   const androidFirebase = firebaseConfig(process.env.HELPY_FIREBASE_ANDROID_CONFIG, 'google-services.json')
+  const googleIosClient = process.env.EXPO_PUBLIC_HELPY_GOOGLE_IOS_CLIENT_ID?.trim()
+    || (iosFirebase ? plist.parse(readFileSync(iosFirebase, 'utf8')).CLIENT_ID : undefined)
+  const googleIosScheme = googleIosClient
+    ? googleIosClient.split('.').reverse().join('.')
+    : undefined
 
   return {
     ...config,
@@ -103,6 +128,7 @@ module.exports = ({ config }) => {
       ...(storeIos ? [withStoreIosFirebase] : []),
       ...(storeAndroid ? [withStoreAndroidFirebase] : []),
       ...(androidFirebase ? [withAndroidNotificationIcon] : []),
+      withIosDsymBuildPhase,
       ['expo-build-properties', {
         // Gesture Handler and Worklets both package the same native library.
         android: { packagingOptions: { pickFirst: ['**/libworklets.so'] } },

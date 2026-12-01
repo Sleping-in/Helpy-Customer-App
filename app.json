@@ -1,9 +1,9 @@
 {
   "expo": {
-    "name": "Helpy Customer",
+    "name": "Helpy",
     "slug": "helpy-customer",
     "scheme": "helpy",
-    "version": "1.0.35",
+    "version": "1.0.36",
     "orientation": "portrait",
     "icon": "./assets/helpy/launcher/icon.png",
     "userInterfaceStyle": "light",
@@ -11,13 +11,18 @@
       "typedRoutes": true
     },
     "ios": {
-      "buildNumber": "45",
-      "supportsTablet": true,
+      "supportsTablet": false,
       "usesAppleSignIn": true,
-      "bundleIdentifier": "com.sleping.helpy-customer"
+      "bundleIdentifier": "com.pass.helpyUser",
+      "buildNumber": "49",
+      "appleTeamId": "M3YSHY869Z",
+      "infoPlist": {
+        "NSCameraUsageDescription": "Helpy uses the camera to scan payment cards and take photos you choose to share."
+      }
     },
     "android": {
-      "package": "com.sleping.helpycustomer",
+      "package": "com.pass.helpy_user",
+      "versionCode": 47,
       "adaptiveIcon": {
         "backgroundColor": "#ffffff",
         "foregroundImage": "./assets/helpy/launcher/android-foreground.png",
@@ -54,7 +59,7 @@
         "expo-image-picker",
         {
           "photosPermission": "Helpy uses the photos you choose for your profile and for messages to service providers.",
-          "cameraPermission": false,
+          "cameraPermission": "Helpy uses the camera to scan payment cards and take photos you choose to share.",
           "microphonePermission": false
         }
       ],

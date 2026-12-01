@@ -36,6 +36,7 @@ yarn-error.*
 !/.env.example
 /.firebase/
 /credentials.json
+/.dsym-cache/
 **/google-services.json
 **/GoogleService-Info*.plist
 

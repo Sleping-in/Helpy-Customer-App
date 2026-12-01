@@ -11,10 +11,10 @@
       "typedRoutes": true
     },
     "ios": {
-      "supportsTablet": true,
+      "supportsTablet": false,
       "usesAppleSignIn": true,
       "bundleIdentifier": "com.pass.helpyUser",
-      "buildNumber": "48",
+      "buildNumber": "49",
       "appleTeamId": "M3YSHY869Z",
       "infoPlist": {
         "NSCameraUsageDescription": "Helpy uses the camera to scan payment cards and take photos you choose to share."

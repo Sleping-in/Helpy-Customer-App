@@ -134,14 +134,14 @@ function GiveawayHero({ campaign, receivedAt }: { campaign?: GiveawayCampaign; r
 
 function Countdown({ campaign, receivedAt }: { campaign: GiveawayCampaign; receivedAt: number }) {
   const { t, language } = useAppLanguage()
-  const [tick, setTick] = useState(Date.now)
+  const [tick, setTick] = useState(() => performance.now())
   const now = Date.parse(campaign.server_time) + Math.max(0, tick - receivedAt)
   const countdown = giveawayCountdown(campaign, now)
   const running = Boolean(countdown)
 
   useEffect(() => {
     if (!running) return
-    const interval = setInterval(() => setTick(Date.now()), 1000)
+    const interval = setInterval(() => setTick(performance.now()), 1000)
     return () => clearInterval(interval)
   }, [running])
 

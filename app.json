@@ -3,7 +3,7 @@
     "name": "Helpy",
     "slug": "helpy-customer",
     "scheme": "helpy",
-    "version": "1.0.36",
+    "version": "1.0.37",
     "orientation": "portrait",
     "icon": "./assets/helpy/launcher/icon.png",
     "userInterfaceStyle": "light",
@@ -14,7 +14,7 @@
       "supportsTablet": false,
       "usesAppleSignIn": true,
       "bundleIdentifier": "com.pass.helpyUser",
-      "buildNumber": "49",
+      "buildNumber": "51",
       "appleTeamId": "M3YSHY869Z",
       "infoPlist": {
         "NSCameraUsageDescription": "Helpy uses the camera to scan payment cards and take photos you choose to share."

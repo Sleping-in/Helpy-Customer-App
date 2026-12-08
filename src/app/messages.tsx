@@ -3,7 +3,7 @@ import { Redirect, useFocusEffect, useLocalSearchParams } from 'expo-router'
 import { StatusBar } from 'expo-status-bar'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
-  ActivityIndicator, AppState, Image, Keyboard, KeyboardAvoidingView, Modal, Platform,
+  ActivityIndicator, AppState, Image, Keyboard, KeyboardAvoidingView, Linking, Modal, Platform,
   Pressable, ScrollView, StyleSheet, Text, TextInput, View, type ImageSourcePropType, type ImageStyle, type StyleProp,
 } from 'react-native'
 import { SafeAreaView } from 'react-native-safe-area-context'
@@ -15,8 +15,10 @@ import {
   chatMessageKey, chatMessageTime, createChatMessage, getChatMessages, getPreviousChat, markChatMessagesRead,
   sendChatMessage, type ChatMessage, type JobThread,
 } from '../lib/chat'
-import { chatPhotoLimit, chooseChatPhoto } from '../lib/chat-photo'
-import type { PhotoUpload } from '../lib/helpy-api'
+import {
+  chatAttachmentLimitLabel, chooseChatAttachment, formatFileSize,
+  type ChatAttachment, type ChatAttachmentUpload,
+} from '../lib/chat-attachment'
 import { readAccessToken } from '../lib/session'
 import { colors, radius, space, touch } from '../lib/theme'
 
@@ -28,8 +30,8 @@ export default function MessagesScreen() {
     : <Redirect href="/(tabs)/bookings" />
 }
 
-type Outgoing = { message: ChatMessage; photo?: PhotoUpload; status: 'sending' | 'failed' | 'sent' }
-type VisibleMessage = { message: ChatMessage; status?: Outgoing['status']; photo?: PhotoUpload }
+type Outgoing = { message: ChatMessage; attachment?: ChatAttachmentUpload; status: 'sending' | 'failed' | 'sent' }
+type VisibleMessage = { message: ChatMessage; status?: Outgoing['status']; attachment?: ChatAttachmentUpload }
 
 function Conversation({ bookingId }: { bookingId: string }) {
   const { t, direction, language, rtl } = useAppLanguage()
@@ -45,9 +47,10 @@ function Conversation({ bookingId }: { bookingId: string }) {
   const [loadFailed, setLoadFailed] = useState(false)
   const [outgoing, setOutgoing] = useState<Outgoing[]>([])
   const [draft, setDraft] = useState('')
-  const [photo, setPhoto] = useState<PhotoUpload>()
-  const [photoError, setPhotoError] = useState('')
-  const [choosingPhoto, setChoosingPhoto] = useState(false)
+  const [attachment, setAttachment] = useState<ChatAttachmentUpload>()
+  const [attachmentPickerError, setAttachmentPickerError] = useState('')
+  const [choosingAttachment, setChoosingAttachment] = useState(false)
+  const [attachmentError, setAttachmentError] = useState('')
   const [preview, setPreview] = useState<ChatMessage>()
   const list = useRef<ScrollView>(null)
   const atEnd = useRef(true)
@@ -63,7 +66,7 @@ function Conversation({ bookingId }: { bookingId: string }) {
     ...outgoing.filter(item => !receivedKeys.has(chatMessageKey(item.message))),
   ].sort((a, b) => Number(a.message.sent) - Number(b.message.sent))
   const sending = outgoing.some(item => item.status === 'sending')
-  const canSend = Boolean(thread?.canSend && !showHistory && !sending && !choosingPhoto && (photo || draft.trim()))
+  const canSend = Boolean(thread?.canSend && !showHistory && !sending && !choosingAttachment && (attachment || draft.trim()))
   const beforeId = earlier ? earlier.beforeId : thread?.beforeId
 
   useFocusEffect(useCallback(() => {
@@ -163,7 +166,7 @@ function Conversation({ bookingId }: { bookingId: string }) {
     const pending: Outgoing = { ...item, status: 'sending' }
     writeOutgoing(pending)
     try {
-      const saved = await sendChatMessage(bookingId, pending.message, pending.photo)
+      const saved = await sendChatMessage(bookingId, pending.message, pending.attachment)
       writeOutgoing({ message: saved, status: 'sent' })
     } catch {
       writeOutgoing({ ...pending, status: 'failed' })
@@ -175,31 +178,44 @@ function Conversation({ bookingId }: { bookingId: string }) {
 
   function send() {
     if (!thread || !canSend || sendPending.current) return
-    const message = createChatMessage(thread.ownId, photo ? '' : draft.trim(), photo)
-    if (photo) setPhoto(undefined)
+    const message = createChatMessage(thread.ownId, attachment ? '' : draft.trim(), attachment)
+    if (attachment) setAttachment(undefined)
     else setDraft('')
-    setPhotoError('')
+    setAttachmentPickerError('')
     atEnd.current = true
-    void transmit({ message, photo, status: 'sending' })
+    void transmit({ message, attachment, status: 'sending' })
   }
 
-  async function pickPhoto() {
-    setChoosingPhoto(true)
-    setPhotoError('')
+  async function pickAttachment() {
+    setChoosingAttachment(true)
+    setAttachmentPickerError('')
     Keyboard.dismiss()
     try {
-      const selected = await chooseChatPhoto()
-      if (selected) setPhoto(selected)
+      const selected = await chooseChatAttachment()
+      if (selected) setAttachment(selected)
     } catch (cause) {
-      setPhotoError(cause instanceof Error && cause.message === chatPhotoLimit ? chatPhotoLimit : 'Couldn’t choose a photo. Try again.')
+      const reason = cause instanceof Error ? cause.message : ''
+      setAttachmentPickerError(reason === 'file-size' ? chatAttachmentLimitLabel
+        : reason === 'file-type' ? 'This file type isn’t supported.'
+        : 'Couldn’t choose a file. Try again.')
     } finally {
-      setChoosingPhoto(false)
+      setChoosingAttachment(false)
     }
   }
 
   function viewPhoto(message: ChatMessage) {
     Keyboard.dismiss()
     setPreview(message)
+  }
+
+  async function openAttachment(item: ChatAttachment) {
+    if (!/^https?:\/\//i.test(item.uri)) return
+    setAttachmentError('')
+    try {
+      await Linking.openURL(item.uri)
+    } catch {
+      setAttachmentError('Couldn’t open this file. Try again.')
+    }
   }
 
   const name = showHistory ? t('Previous messages') : thread?.peerName || t('Messages')
@@ -229,15 +245,14 @@ function Conversation({ bookingId }: { bookingId: string }) {
             onPress={() => void loadEarlier()}>
             <Text style={styles.retryText}>{t(loadingEarlier ? 'Loading conversation' : olderFailed ? 'Try again' : 'Load earlier messages')}</Text>
           </Pressable> : null}
-          {visibleMessages.map(({ message, status, photo }) => {
+          {visibleMessages.map(({ message, status, attachment }) => {
             const mine = message.fromId === (showHistory ? history?.ownId : thread?.ownId)
             const time = chatMessageTime(message.sent, language)
             return <View key={chatMessageKey(message)} style={[styles.messageRow, mine && styles.ownRow]}>
               <View style={[styles.message, mine ? styles.mine : styles.theirs]}>
-                {message.photoUrl ? <Pressable accessibilityRole="button" accessibilityLabel={t('View photo')}
-                  onPress={() => viewPhoto(message)}>
-                  <MessagePhoto message={message} style={styles.attachment} />
-                </Pressable> : null}
+                {message.attachment ? <MessageAttachment message={message} mine={mine}
+                  disabled={Boolean(attachment && !/^https?:\/\//i.test(attachment.uri))}
+                  onPreview={() => viewPhoto(message)} onOpen={() => void openAttachment(message.attachment!)} /> : null}
                 {message.body ? <Text selectable style={[styles.messageText, mine && styles.mineText]}>{message.body}</Text> : null}
               </View>
               <View style={styles.meta}>
@@ -247,7 +262,7 @@ function Conversation({ bookingId }: { bookingId: string }) {
                     accessible accessibilityLabel={t(message.read ? 'Read' : 'Sent')} /> : null}
                 {status === 'sending' ? <Text accessibilityLiveRegion="polite" style={styles.timestamp}>{t('Sending…')}</Text> : null}
                 {status === 'failed' ? <Pressable accessibilityRole="button" disabled={sending} style={styles.retryMessage}
-                  accessibilityLabel={t('Retry message')} onPress={() => void transmit({ message, photo, status })}>
+                  accessibilityLabel={t('Retry message')} onPress={() => void transmit({ message, attachment, status })}>
                   <Ionicons name="alert-circle-outline" color={styles.failed.color} size={15} accessible={false} />
                   <Text style={styles.failed}>{t('Try again')}</Text>
                 </Pressable> : null}
@@ -258,17 +273,20 @@ function Conversation({ bookingId }: { bookingId: string }) {
             ? <EmptyState title={t(showHistory ? 'No previous messages' : 'Start a conversation')} /> : null}
         </ScrollView>}
       {thread && !showHistory && thread.canSend ? <View style={styles.composer}>
-        {photo ? <View style={styles.selection}>
-          <Image source={{ uri: photo.uri }} style={styles.thumbnail} accessibilityLabel={t('Photo attachment')} />
-          <Text style={styles.photoLabel}>{t('Photo attachment')}</Text>
-          <RoundButton icon="close" label={t('Remove photo')} onPress={() => setPhoto(undefined)} />
+        {attachment ? <View style={styles.selection}>
+          <AttachmentIcon kind={attachment.kind} previewUri={attachment.kind === 'image' ? attachment.uri : undefined} />
+          <View style={styles.selectionCopy}>
+            <Text numberOfLines={1} style={styles.photoLabel}>{attachment.name}</Text>
+            <Text style={styles.attachmentMeta}>{t(attachment.kind === 'image' ? 'Photo' : attachment.kind === 'archive' ? 'Archive' : attachment.kind === 'pdf' ? 'PDF' : attachment.kind === 'audio' ? 'Audio' : attachment.kind === 'video' ? 'Video' : 'File')}{formatFileSize(attachment.size) ? ' · ' + formatFileSize(attachment.size) : ''}</Text>
+          </View>
+          <RoundButton icon="close" label={t('Remove attachment')} onPress={() => setAttachment(undefined)} />
         </View> : <>
-          <RoundButton icon="image-outline" label={t('Add a photo')} onPress={() => void pickPhoto()} disabled={choosingPhoto} />
+          <RoundButton icon="attach" label={t('Add attachment')} onPress={() => void pickAttachment()} disabled={choosingAttachment} />
           <TextInput accessibilityLabel={t('Message')} value={draft} onChangeText={setDraft} maxLength={2000}
             placeholder={t('Write a message…')} placeholderTextColor={colors.placeholder}
             style={[styles.input, rtl && styles.rtlInput]} multiline />
         </>}
-        <Pressable accessibilityRole="button" accessibilityLabel={t(photo ? 'Send photo' : 'Send message')}
+        <Pressable accessibilityRole="button" accessibilityLabel={t(attachment ? 'Send attachment' : 'Send message')}
           accessibilityState={{ disabled: !canSend, busy: sending }} disabled={!canSend} onPress={send}
           style={({ pressed }) => [styles.send, (pressed || !canSend) && styles.pressed]}>
           {sending ? <ActivityIndicator size="small" color={colors.white} />
@@ -276,7 +294,8 @@ function Conversation({ bookingId }: { bookingId: string }) {
         </Pressable>
       </View> : null}
       {thread && !showHistory && !thread.canSend ? <Text style={styles.error}>{t('This conversation is read only.')}</Text> : null}
-      {photoError ? <Text accessibilityRole="alert" style={styles.error}>{t(photoError)}</Text> : null}
+      {attachmentPickerError ? <Text accessibilityRole="alert" style={styles.error}>{t(attachmentPickerError)}</Text> : null}
+      {attachmentError ? <Text accessibilityRole="alert" style={styles.error}>{t(attachmentError)}</Text> : null}
     </KeyboardAvoidingView>
     <Modal visible={Boolean(preview)} presentationStyle="fullScreen" onRequestClose={() => setPreview(undefined)}>
       <SafeAreaView style={[styles.viewer, { direction }]} accessibilityViewIsModal>
@@ -288,6 +307,49 @@ function Conversation({ bookingId }: { bookingId: string }) {
       </SafeAreaView>
     </Modal>
   </SafeAreaView>
+}
+
+function AttachmentIcon({ kind, previewUri }: { kind: ChatAttachment['kind']; previewUri?: string }) {
+  const [failedUri, setFailedUri] = useState<string>()
+  if (previewUri && previewUri !== failedUri) return <Image source={{ uri: previewUri }} style={styles.thumbnail}
+    accessibilityElementsHidden onError={() => setFailedUri(previewUri)} />
+  const icon = kind === 'pdf' ? 'document-text-outline'
+    : kind === 'archive' ? 'archive-outline'
+    : kind === 'audio' ? 'musical-notes-outline'
+    : kind === 'video' ? 'videocam-outline'
+    : 'document-outline'
+  return <View style={styles.fileIcon}><Ionicons name={icon} size={20} color={colors.blue} accessible={false} /></View>
+}
+
+function MessageAttachment({
+  message, mine, disabled, onPreview, onOpen,
+}: {
+  message: ChatMessage
+  mine: boolean
+  disabled: boolean
+  onPreview: () => void
+  onOpen: () => void
+}) {
+  const { t } = useAppLanguage()
+  const item = message.attachment
+  if (!item) return null
+  if (item.kind === 'image') {
+    return <Pressable accessibilityRole="button" accessibilityLabel={t('View photo')} onPress={onPreview}>
+      <MessagePhoto message={message} style={styles.attachment} />
+    </Pressable>
+  }
+  const label = item.kind === 'pdf' ? 'PDF' : item.kind === 'archive' ? 'Archive'
+    : item.kind === 'audio' ? 'Audio' : item.kind === 'video' ? 'Video' : 'File'
+  return <Pressable accessibilityRole="button" accessibilityLabel={t('Open {file}', { file: item.name })}
+    accessibilityState={{ disabled }} disabled={disabled} onPress={onOpen}
+    style={({ pressed }) => [styles.fileAttachment, mine && styles.fileAttachmentMine, pressed && styles.pressed]}>
+    <AttachmentIcon kind={item.kind} />
+    <View style={styles.fileCopy}>
+      <Text numberOfLines={2} style={styles.fileName}>{item.name}</Text>
+      <Text style={styles.attachmentMeta}>{t(label)}{formatFileSize(item.size) ? ' · ' + formatFileSize(item.size) : ''}</Text>
+    </View>
+    {disabled ? <ActivityIndicator size="small" color={colors.blue} /> : <Ionicons name="open-outline" size={18} color={colors.blue} accessible={false} />}
+  </Pressable>
 }
 
 function MessagePhoto({ message, style, label }: { message: ChatMessage; style: StyleProp<ImageStyle>; label?: string }) {
@@ -377,6 +439,12 @@ const styles = StyleSheet.create({
   messageText: { color: colors.ink, fontSize: 15, lineHeight: 20 },
   mineText: { color: colors.white },
   attachment: { width: 180, maxWidth: '100%', height: 160, borderRadius: radius.sm },
+  fileAttachment: { width: 238, maxWidth: '100%', minHeight: 68, flexDirection: 'row', alignItems: 'center',
+    gap: space.sm, backgroundColor: colors.white, borderRadius: radius.md, padding: space.sm },
+  fileAttachmentMine: { backgroundColor: colors.white },
+  fileCopy: { flex: 1, minWidth: 0, gap: 3 },
+  fileName: { color: colors.ink, fontSize: 13, fontWeight: '700', lineHeight: 18 },
+  attachmentMeta: { color: colors.muted, fontSize: 11 },
   meta: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: space.xs },
   timestamp: { color: colors.muted, fontSize: 11 },
   retryMessage: { flexDirection: 'row', gap: 4, alignItems: 'center', minHeight: touch.min },
@@ -389,8 +457,11 @@ const styles = StyleSheet.create({
   mirror: { transform: [{ scaleX: -1 }] },
   selection: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: space.sm,
     borderRadius: radius.md, backgroundColor: colors.imageFallback, paddingHorizontal: space.sm, paddingVertical: space.xs },
+  selectionCopy: { flex: 1, minWidth: 0, gap: 2 },
   thumbnail: { width: 38, height: 38, borderRadius: radius.sm },
-  photoLabel: { flex: 1, color: colors.ink, fontSize: 13, fontWeight: '600' },
+  fileIcon: { width: 38, height: 38, alignItems: 'center', justifyContent: 'center',
+    borderRadius: radius.sm, backgroundColor: colors.white },
+  photoLabel: { color: colors.ink, fontSize: 13, fontWeight: '600' },
   send: { width: touch.min, height: touch.min, alignItems: 'center', justifyContent: 'center',
     backgroundColor: colors.blue, borderRadius: radius.circle },
   viewer: { flex: 1, backgroundColor: colors.ink },

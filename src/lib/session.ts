@@ -1,5 +1,6 @@
 import * as NativeSecureStore from 'expo-secure-store'
 import { Platform } from 'react-native'
+import { clearApiCache } from './api-cache'
 import { resetBookingSession } from './booking'
 import { sandboxServerBookings } from './booking-config'
 
@@ -18,26 +19,64 @@ const SELECTED_ADDRESS_KEY = 'helpy_selected_address_id'
 const SAVED_BUSINESSES_KEY = 'helpy_local_saved_business_ids'
 const FIREBASE_CUSTOM_TOKEN_KEY = 'helpy_firebase_custom_token'
 const FIREBASE_SESSION_KEY = 'helpy_firebase_session'
+let accessTokenCache: string | null | undefined
+let sessionKindCache: SessionKind | null | undefined
+let sessionUserIdCache: string | null | undefined
+let accessTokenLoading: Promise<string | null> | undefined
+let sessionKindLoading: Promise<string | null> | undefined
+let sessionUserIdLoading: Promise<string | null> | undefined
 
 export type SessionKind = 'guest' | 'user'
 
 export async function readAccessToken() {
-  return SecureStore.getItemAsync(ACCESS_TOKEN_KEY)
+  if (accessTokenCache !== undefined) return accessTokenCache
+  accessTokenLoading ??= SecureStore.getItemAsync(ACCESS_TOKEN_KEY)
+  try {
+    accessTokenCache = await accessTokenLoading
+  } finally {
+    accessTokenLoading = undefined
+  }
+  return accessTokenCache
+}
+
+async function readSessionKind() {
+  if (sessionKindCache !== undefined) return sessionKindCache
+  sessionKindLoading ??= SecureStore.getItemAsync(SESSION_KIND_KEY)
+  let value: string | null
+  try {
+    value = await sessionKindLoading
+  } finally {
+    sessionKindLoading = undefined
+  }
+  if (value === 'guest' || value === 'user') {
+    sessionKindCache = value
+  } else {
+    sessionKindCache = null
+  }
+  return sessionKindCache
 }
 
 export async function hasUserSession() {
   const [token, kind] = await Promise.all([
     readAccessToken(),
-    SecureStore.getItemAsync(SESSION_KIND_KEY),
+    readSessionKind(),
   ])
   return Boolean(token && kind === 'user')
 }
 
 export async function readSessionUserId() {
-  return SecureStore.getItemAsync(SESSION_USER_ID_KEY)
+  if (sessionUserIdCache !== undefined) return sessionUserIdCache
+  sessionUserIdLoading ??= SecureStore.getItemAsync(SESSION_USER_ID_KEY)
+  try {
+    sessionUserIdCache = await sessionUserIdLoading
+  } finally {
+    sessionUserIdLoading = undefined
+  }
+  return sessionUserIdCache
 }
 
 export async function writeSession(token: string, kind: SessionKind, userId?: string) {
+  await clearApiCache()
   await Promise.all([
     SecureStore.deleteItemAsync(FIREBASE_CUSTOM_TOKEN_KEY),
     SecureStore.deleteItemAsync(FIREBASE_SESSION_KEY),
@@ -47,6 +86,12 @@ export async function writeSession(token: string, kind: SessionKind, userId?: st
     SecureStore.setItemAsync(SESSION_KIND_KEY, kind),
     userId ? SecureStore.setItemAsync(SESSION_USER_ID_KEY, userId) : SecureStore.deleteItemAsync(SESSION_USER_ID_KEY),
   ])
+  accessTokenCache = token
+  sessionKindCache = kind
+  sessionUserIdCache = userId ?? null
+  accessTokenLoading = undefined
+  sessionKindLoading = undefined
+  sessionUserIdLoading = undefined
   resetBookingSession()
 }
 
@@ -68,7 +113,14 @@ export async function clearSession() {
     SecureStore.deleteItemAsync(SAVED_BUSINESSES_KEY),
     SecureStore.deleteItemAsync(FIREBASE_CUSTOM_TOKEN_KEY),
     SecureStore.deleteItemAsync(FIREBASE_SESSION_KEY),
+    clearApiCache(),
   ])
+  accessTokenCache = null
+  sessionKindCache = null
+  sessionUserIdCache = null
+  accessTokenLoading = undefined
+  sessionKindLoading = undefined
+  sessionUserIdLoading = undefined
   resetBookingSession()
 }
 

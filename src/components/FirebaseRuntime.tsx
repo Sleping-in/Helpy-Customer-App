@@ -3,7 +3,7 @@ import { router, useGlobalSearchParams, usePathname } from 'expo-router'
 import { useEffect, useRef } from 'react'
 import { Alert, AppState } from 'react-native'
 import { appText, getAppLanguage } from '../lib/app-language'
-import { notifyBookingUpdate, refreshBookingFeed } from '../lib/booking'
+import { notifyBookingUpdate, refreshBookingFeed, useBookingSession } from '../lib/booking'
 import { bookingChatNotification } from '../lib/chat'
 import { useBookingChats } from '../lib/booking-chat'
 import { hasNativeFirebase, loadPushClient, syncPushRegistration } from '../lib/firebase-push'
@@ -37,10 +37,12 @@ export function FirebaseScreenTracking() {
 
 export function FirebaseBookingNotifications() {
   const { refresh: refreshChats } = useBookingChats()
+  const sessionRevision = useBookingSession()
   const pathname = usePathname()
   const { bookingId, id: detailId } = useGlobalSearchParams<{ bookingId?: string; id?: string }>()
   const openChat = useRef<string | undefined>(undefined)
   const openBooking = useRef<string | undefined>(undefined)
+  const permissionRequested = useRef(false)
   useEffect(() => {
     openChat.current = pathname === '/messages' ? bookingId : undefined
     openBooking.current = pathname === '/booking-detail' ? detailId : undefined
@@ -79,10 +81,15 @@ export function FirebaseBookingNotifications() {
     }
 
     async function refresh() {
-      if (active && await hasUserSession() && active) {
-        refreshChats()
-        void syncPushRegistration().catch(() => undefined)
+      if (!active) return
+      if (!await hasUserSession()) {
+        permissionRequested.current = false
+        return
       }
+      refreshChats()
+      const prompt = !permissionRequested.current
+      permissionRequested.current = true
+      await syncPushRegistration(prompt)
     }
 
     void loadPushClient().then(client => {
@@ -116,6 +123,6 @@ export function FirebaseBookingNotifications() {
     void refresh().catch(() => undefined)
     const resume = AppState.addEventListener('change', state => { if (state === 'active') void refresh().catch(() => undefined) })
     return () => { active = false; resume.remove(); stopListening?.() }
-  }, [refreshChats])
+  }, [refreshChats, sessionRevision])
   return null
 }

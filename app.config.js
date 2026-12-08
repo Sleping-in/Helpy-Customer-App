@@ -2,13 +2,92 @@ const { existsSync, readFileSync } = require('node:fs')
 const { copyFile, mkdir } = require('node:fs/promises')
 const { resolve } = require('node:path')
 const plist = require('@expo/plist').default
-const { withDangerousMod, withXcodeProject } = require('expo/config-plugins')
+const { withAppBuildGradle, withDangerousMod, withXcodeProject } = require('expo/config-plugins')
 
 const notificationIcon = './assets/helpy/booking/activity-logo.png'
 const storeIosBundleId = 'com.pass.helpyUser'
 const storeFirebaseFilename = 'GoogleService-Info.production.plist'
 const storeAndroidPackage = 'com.pass.helpy_user'
 const iosDsymBuildPhase = 'Copy prebuilt iOS dSYMs'
+const androidSigningMarker = 'HELPY_ANDROID_RELEASE_SIGNING'
+
+function withHelpyAndroidSigning(config) {
+  return withAppBuildGradle(config, config => {
+    const gradle = config.modResults
+    if (gradle.language !== 'groovy') {
+      throw new Error('Helpy Android release signing requires the Groovy app build config.')
+    }
+    if (gradle.contents.includes(androidSigningMarker)) return config
+
+    const projectRootLine = "def projectRoot = rootDir.getAbsoluteFile().getParentFile().getAbsolutePath()\n"
+    const signingSetup = `${projectRootLine}
+// ${androidSigningMarker}
+def helpySigningPropertiesFile = new File(
+    System.getenv("HELPY_ANDROID_SIGNING_PROPERTIES")
+        ?: rootProject.file("../../keys/helpy_user_key.properties").absolutePath
+)
+def helpyUploadKeystoreFile = new File(
+    System.getenv("HELPY_ANDROID_KEYSTORE_FILE")
+        ?: rootProject.file("../../keys/helpy_user_new-upload-key.jks").absolutePath
+)
+def helpySigningProperties = new Properties()
+if (helpySigningPropertiesFile.exists()) {
+    helpySigningPropertiesFile.withInputStream { helpySigningProperties.load(it) }
+}
+def helpyStorePassword = System.getenv("HELPY_ANDROID_STORE_PASSWORD") ?: helpySigningProperties.getProperty("storePassword")
+def helpyKeyAlias = System.getenv("HELPY_ANDROID_KEY_ALIAS") ?: helpySigningProperties.getProperty("keyAlias")
+def helpyKeyPassword = System.getenv("HELPY_ANDROID_KEY_PASSWORD") ?: helpySigningProperties.getProperty("keyPassword")
+`
+    if (!gradle.contents.includes(projectRootLine)) {
+      throw new Error('Could not add Helpy Android release signing: projectRoot declaration missing.')
+    }
+    gradle.contents = gradle.contents.replace(projectRootLine, signingSetup)
+
+    const debugSigning = `    signingConfigs {
+        debug {
+            storeFile file('debug.keystore')
+            storePassword 'android'
+            keyAlias 'androiddebugkey'
+            keyPassword 'android'
+        }
+    }
+`
+    const releaseSigning = `    signingConfigs {
+        debug {
+            storeFile file('debug.keystore')
+            storePassword 'android'
+            keyAlias 'androiddebugkey'
+            keyPassword 'android'
+        }
+        release {
+            storeFile helpyUploadKeystoreFile
+            storeType 'JKS'
+            storePassword helpyStorePassword
+            keyAlias helpyKeyAlias
+            keyPassword helpyKeyPassword
+        }
+    }
+`
+    if (!gradle.contents.includes(debugSigning)) {
+      throw new Error('Could not add Helpy Android release signing: signingConfigs block missing.')
+    }
+    gradle.contents = gradle.contents.replace(debugSigning, releaseSigning)
+
+    const debugReleaseSigning = `        release {
+            // Caution! In production, you need to generate your own keystore file.
+            // see https://reactnative.dev/docs/signed-apk-android.
+            signingConfig signingConfigs.debug
+`
+    const storeReleaseSigning = `        release {
+            signingConfig signingConfigs.release
+`
+    if (!gradle.contents.includes(debugReleaseSigning)) {
+      throw new Error('Could not add Helpy Android release signing: release build type missing.')
+    }
+    gradle.contents = gradle.contents.replace(debugReleaseSigning, storeReleaseSigning)
+    return config
+  })
+}
 
 function withIosDsymBuildPhase(config) {
   return withXcodeProject(config, config => {
@@ -128,6 +207,7 @@ module.exports = ({ config }) => {
       ...(storeIos ? [withStoreIosFirebase] : []),
       ...(storeAndroid ? [withStoreAndroidFirebase] : []),
       ...(androidFirebase ? [withAndroidNotificationIcon] : []),
+      withHelpyAndroidSigning,
       withIosDsymBuildPhase,
       ['expo-build-properties', {
         // Gesture Handler and Worklets both package the same native library.

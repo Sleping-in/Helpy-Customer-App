@@ -5,7 +5,6 @@ import { useState } from 'react'
 import { Platform, StyleSheet, View } from 'react-native'
 import { AndroidTabBar } from '../../components/AndroidTabBar'
 import { FloatingBookingChat } from '../../components/booking/BookingChatButton'
-import { FirebaseBookingNotifications } from '../../components/FirebaseRuntime'
 import { CartPill, nativeCartDock } from '../../components/booking/CartPill'
 import { useAppLanguage } from '../../lib/app-language'
 import { useActiveCheckoutVendor } from '../../lib/booking'
@@ -61,7 +60,6 @@ export default function TabsLayout() {
     </NativeTabs>}
     <FloatingBookingChat cartVisible={cartVisible}
       tabBarHeight={Platform.OS === 'android' ? androidTabBarHeight : undefined} />
-    <FirebaseBookingNotifications />
   </View>
 }
 

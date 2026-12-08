@@ -1,4 +1,5 @@
-import { getOrCreateDeviceId, readAccessToken } from './session'
+import { cachedResource, invalidateApiCache } from './api-cache'
+import { getOrCreateDeviceId, readAccessToken, readSessionUserId } from './session'
 import { appText, currentAppLanguage, getAppLanguage, type AppLanguage } from './app-language'
 
 const DEFAULT_API_BASE = 'https://admin.helpyapp.tech/api/v1'
@@ -113,7 +114,8 @@ export type HelpyProfile = {
   raw: Record<string, unknown>
 }
 
-export type PhotoUpload = { uri: string; name: string; file: Blob }
+export type FileUpload = { uri: string; name: string; file: Blob }
+export type PhotoUpload = FileUpload
 
 export type WalletTransaction = {
   id: string
@@ -167,6 +169,10 @@ export type HelpyNotification = {
 const DOHA = { latitude: 25.2854, longitude: 51.5310 }
 let requestLocation = DOHA
 const cityCache = new Map<number, HelpyCity[]>()
+
+async function cacheUser() {
+  return await readSessionUserId() ?? 'session'
+}
 
 // Sent as the `lan`/`long` headers. The backend uses them to compute each service's `distance`.
 export function setRequestLocation(point?: { latitude: number; longitude: number }) {
@@ -227,7 +233,7 @@ type RequestOptions = {
   query?: Record<string, string | number>
   form?: Record<string, string | number>
   json?: Record<string, unknown>
-  multipart?: Record<string, string | number | PhotoUpload | undefined | null>
+  multipart?: Record<string, string | number | FileUpload | undefined | null>
 }
 
 function formatApiError(payload: Envelope<unknown> | null, status: number) {
@@ -282,18 +288,33 @@ export async function request<T>(path: string, options: RequestOptions = {}) {
     body = JSON.stringify(options.json)
     headers['Content-Type'] = 'application/json'
   }
-  const response = await fetch(helpyApiUrl(path) + query, {
-    method: options.method || (body ? 'POST' : 'GET'),
-    headers,
-    body,
-    signal: options.signal,
-  }).catch(reason => {
-    if (options.signal?.aborted) throw reason
-    throw new HelpyApiError('Check your connection and try again.', 0)
-  })
-  const payload = await response.json().catch(() => null) as Envelope<T> | null
-  if (!response.ok || !payload?.status) throw new HelpyApiError(formatApiError(payload, response.status), response.status)
-  return payload.data as T
+  const controller = new AbortController()
+  let timedOut = false
+  const stop = () => controller.abort()
+  if (options.signal?.aborted) controller.abort()
+  options.signal?.addEventListener('abort', stop, { once: true })
+  const timer = setTimeout(() => {
+    timedOut = true
+    controller.abort()
+  }, 15_000)
+  try {
+    const response = await fetch(helpyApiUrl(path) + query, {
+      method: options.method || (body ? 'POST' : 'GET'),
+      headers,
+      body,
+      signal: controller.signal,
+    }).catch(reason => {
+      if (options.signal?.aborted) throw reason
+      if (timedOut) throw new HelpyApiError('The request took too long. Try again.', 0)
+      throw new HelpyApiError('Check your connection and try again.', 0)
+    })
+    const payload = await response.json().catch(() => null) as Envelope<T> | null
+    if (!response.ok || !payload?.status) throw new HelpyApiError(formatApiError(payload, response.status), response.status)
+    return payload.data as T
+  } finally {
+    clearTimeout(timer)
+    options.signal?.removeEventListener('abort', stop)
+  }
 }
 
 async function catalogRequest<T>(path: string, options: Pick<RequestOptions, 'method' | 'query' | 'form' | 'language'> = {}) {
@@ -326,16 +347,19 @@ export function mapCategory(item: Record<string, unknown>, language = currentApp
 
 export async function loadCategories(signal?: AbortSignal, locale?: AppLanguage) {
   const language = locale ?? await getAppLanguage()
-  const fetchCategories = (language: AppLanguage) => request<Record<string, unknown>[]>('get-category-list', {
-    signal, language, query: { categoryImageSize: '64_64', provider_directory: 1 },
-  })
-  const rows = await fetchCategories(language)
-  const categories = rows.map(item => mapCategory(item, language)).filter(category => category.id > 0)
-  // Older API deployments localize name without including the English label used for bundled artwork.
-  if (language !== 'ar' || !categories.some(category => /[\u0600-\u06ff]/.test(category.artworkName ?? ''))) return categories
-  const english = await fetchCategories('en').catch(() => [])
-  const names = new Map(english.map(row => [numberValue(value(row, 'category_id', 'id')), localized(row, 'name', 'en')]))
-  return categories.map(category => ({ ...category, artworkName: names.get(category.id) || category.artworkName }))
+  if (signal?.aborted) throw Object.assign(new Error('Aborted'), { name: 'AbortError' })
+  return cachedResource(`categories:${language}`, 10 * 60_000, async () => {
+    const fetchCategories = (language: AppLanguage) => request<Record<string, unknown>[]>('get-category-list', {
+      language, query: { categoryImageSize: '64_64', provider_directory: 1 },
+    })
+    const rows = await fetchCategories(language)
+    const categories = rows.map(item => mapCategory(item, language)).filter(category => category.id > 0)
+    // Older API deployments localize name without including the English label used for bundled artwork.
+    if (language !== 'ar' || !categories.some(category => /[\u0600-\u06ff]/.test(category.artworkName ?? ''))) return categories
+    const english = await fetchCategories('en').catch(() => [])
+    const names = new Map(english.map(row => [numberValue(value(row, 'category_id', 'id')), localized(row, 'name', 'en')]))
+    return categories.map(category => ({ ...category, artworkName: names.get(category.id) || category.artworkName }))
+  }, { persist: true, maxStaleMs: 24 * 60 * 60_000 })
 }
 
 export function mapService(item: Record<string, unknown>, categories: HomeCategory[] = [], language = currentAppLanguage()): HomeService {
@@ -423,20 +447,18 @@ type HomeData = {
   hasUnreadNotifications: boolean
 }
 const HOME_PROVIDER_LIMIT = 12
-const homeDataCache = new Map<AppLanguage, { value: HomeData; at: number }>()
-const homeDataPromises = new Map<AppLanguage, Promise<HomeData>>()
+let homePreview: { language: AppLanguage; businesses: HomeBusiness[] } | undefined
 
 export function getCachedHomeBusiness(vendorId: number) {
-  const home = homeDataCache.get(currentAppLanguage())?.value
-  return home?.homeProviders.find(business => business.id === vendorId) ?? home?.businesses.find(business => business.id === vendorId)
+  if (homePreview?.language !== currentAppLanguage()) return undefined
+  return homePreview.businesses.find(business => business.id === vendorId)
 }
 
 async function fetchHomeData(language: AppLanguage): Promise<HomeData> {
-  const categories = await loadCategories(undefined, language)
-  const [bannerRows, addressRows, notifications, topProviders, dealRows, featuredRows, ...servicePages] = await Promise.all([
+  const [bannerRows, addresses, notifications, topProviders, dealRows, featuredRows, categories] = await Promise.all([
     catalogRequest<Record<string, unknown>[]>('get-banner-list', { language, query: { include_giveaway: 1 } }),
-    request<Record<string, unknown>[]>('get-addresses', { language }).catch(() => []),
-    request<unknown[]>('get-notification-history-list', { language }).catch(() => []),
+    loadAddresses().catch(() => []),
+    getNotifications().catch(() => []),
     catalogRequest<Record<string, unknown>[]>('get-top-service-provider-list', {
       language, query: { limit: HOME_PROVIDER_LIMIT },
     }).catch(() => []),
@@ -444,11 +466,12 @@ async function fetchHomeData(language: AppLanguage): Promise<HomeData> {
     catalogRequest<Record<string, unknown>[]>('get-featured-services-List', {
       language, query: { serviceSetupImageSize: '375_240', serviceImageSize: '375_240' },
     }).catch(() => []),
-    ...categories.map(category => {
+    loadCategories(undefined, language),
+  ])
+  const servicePages = await Promise.all(categories.map(category => {
       const params = { page: 1, category_id: category.id, service_id: 0, sort_by: 'recently_added', limit: 100 }
       return catalogRequest<ServicePage>('featured-services-List', { method: 'POST', query: params, form: params, language })
-    }),
-  ])
+    }))
   const deduped = new Map<string, HomeService>()
   servicePages.flatMap(page => page.data || []).map(item => mapService(item, categories, language)).forEach(service => {
     if (service.id) deduped.set(service.id, service)
@@ -485,21 +508,19 @@ async function fetchHomeData(language: AppLanguage): Promise<HomeData> {
       branchId: numberValue(row.vendor_branch_id) || undefined }] : []
   })
   return { banners: bannerRows.map(item => mapBanner(item, language)).filter(item => Boolean(item.image)), categories, services, featuredServices, businesses,
-    homeProviders, hasPopularProviders, deals, addresses: addressRows.map(row => mapAddress(row, language)), hasUnreadNotifications: notifications.some(item => { const raw = item && typeof item === 'object' ? item as Record<string, unknown> : {}; return !Boolean(value(raw, 'is_read', 'read', 'read_at')) }) }
+    homeProviders, hasPopularProviders, deals, addresses, hasUnreadNotifications: notifications.some(item => item.unread) }
 }
 
 export async function loadHomeData(options: { force?: boolean; language?: AppLanguage } = {}) {
   const language = options.language ?? await getAppLanguage()
-  const cached = homeDataCache.get(language)
-  if (!options.force && cached && Date.now() - cached.at < 60000) return cached.value
-  const pending = homeDataPromises.get(language)
-  if (!options.force && pending) return pending
-  const task = fetchHomeData(language).then(value => {
-    if (homeDataPromises.get(language) === task) homeDataCache.set(language, { value, at: Date.now() })
-    return value
-  }).finally(() => { if (homeDataPromises.get(language) === task) homeDataPromises.delete(language) })
-  homeDataPromises.set(language, task)
-  return task
+  const key = `home:${await cacheUser()}:${language}`
+  const value = await cachedResource(key, 60_000, () => fetchHomeData(language), {
+    force: options.force,
+    maxStaleMs: 24 * 60 * 60_000,
+    persist: true,
+  })
+  homePreview = { language, businesses: [...value.homeProviders, ...value.businesses] }
+  return value
 }
 
 export async function searchServices(search: string) {
@@ -529,7 +550,11 @@ export async function loadServiceCatalogPage(page: number, sort: ServiceCatalogS
   const language = locale ?? await getAppLanguage()
   const limit = 20
   const params = { page, limit, sort_by: sort, serviceSetupImageSize: '164_164', serviceImageSize: '164_164' }
-  const result = await request<ServicePage>('featured-services-List', { method: 'POST', query: params, form: params, signal, language })
+  if (signal.aborted) throw Object.assign(new Error('Aborted'), { name: 'AbortError' })
+  const result = await cachedResource(`catalog:${language}:${sort}:${page}`, 2 * 60_000, () =>
+    request<ServicePage>('featured-services-List', { method: 'POST', query: params, form: params, language }), {
+    maxStaleMs: 15 * 60_000,
+  })
   const rows = result.data ?? []
   // The row count also works with deployments that undercount grouped offers.
   return { services: mapServiceListings(rows, undefined, language), hasMore: rows.length >= (Number(result.limit) || limit) }
@@ -542,6 +567,8 @@ export async function loadCategoryBusinesses(categoryId: number, signal: AbortSi
 
 export async function loadProviderCatalog(signal: AbortSignal, categoryId?: number, locale?: AppLanguage) {
   const language = locale ?? await getAppLanguage()
+  if (signal.aborted) throw Object.assign(new Error('Aborted'), { name: 'AbortError' })
+  return cachedResource(`provider-catalog:${language}:${categoryId ?? 'all'}`, 2 * 60_000, async () => {
   const limit = 100
   const services = new Map<string, HomeService>()
   for (let page = 1; ; page += 1) {
@@ -554,10 +581,11 @@ export async function loadProviderCatalog(signal: AbortSignal, categoryId?: numb
     // Check the page itself since older deployments can undercount grouped results.
     if (rows.length < (Number(result.limit) || limit) || services.size === previousSize) break
   }
-  return groupBusinesses([...services.values()], language).map(business => ({
-    ...business,
-    category: providerCategoryName(business.raw.provider_categories, language, categoryId) || business.category,
-  }))
+    return groupBusinesses([...services.values()], language).map(business => ({
+      ...business,
+      category: providerCategoryName(business.raw.provider_categories, language, categoryId) || business.category,
+    }))
+  }, { maxStaleMs: 15 * 60_000 })
 }
 
 function providerCategoryName(rows: unknown, language: AppLanguage, categoryId?: number) {
@@ -569,9 +597,11 @@ function providerCategoryName(rows: unknown, language: AppLanguage, categoryId?:
 
 export async function getServiceDetails(id: number, locale?: AppLanguage) {
   const language = locale ?? await getAppLanguage()
-  const row = await request<Record<string, unknown>>('vendor-details', { method: 'POST', language, query: { service_vendor_mapp_id: id, serviceSetupImageSize: '375_240', userImageSize: '100_100' }, form: { service_vendor_mapp_id: id, serviceSetupImageSize: '375_240', userImageSize: '100_100' } })
-  const service = mapService(row, undefined, language)
-  return { ...service, image: businessServicePhotos(row)[0] || service.image }
+  return cachedResource(`service-details:${language}:${id}`, 5 * 60_000, async () => {
+    const row = await request<Record<string, unknown>>('vendor-details', { method: 'POST', language, query: { service_vendor_mapp_id: id, serviceSetupImageSize: '375_240', userImageSize: '100_100' }, form: { service_vendor_mapp_id: id, serviceSetupImageSize: '375_240', userImageSize: '100_100' } })
+    const service = mapService(row, undefined, language)
+    return { ...service, image: businessServicePhotos(row)[0] || service.image }
+  }, { maxStaleMs: 30 * 60_000 })
 }
 
 function usableCatalogImage(photo: string) {
@@ -605,6 +635,11 @@ function businessServicePhotos(row: Record<string, unknown>) {
 export async function getBusinessDetails(vendorId: number, locale?: AppLanguage): Promise<BusinessDetails> {
   if (!Number.isInteger(vendorId) || vendorId <= 0) throw new Error('This business is unavailable.')
   const language = locale ?? await getAppLanguage()
+  return cachedResource(`business-details:${language}:${vendorId}`, 2 * 60_000,
+    () => fetchBusinessDetails(vendorId, language), { maxStaleMs: 15 * 60_000 })
+}
+
+async function fetchBusinessDetails(vendorId: number, language: AppLanguage): Promise<BusinessDetails> {
   const menu = await getVendorMenu(vendorId, language).catch(cause => {
     if (cause instanceof HelpyApiError && cause.status === 404) return undefined
     throw cause
@@ -669,12 +704,13 @@ export async function getBusinessDetails(vendorId: number, locale?: AppLanguage)
 }
 
 async function getVendorMenu(vendorId: number, language: AppLanguage) {
-  return request<{
+  return cachedResource(`vendor-menu:${language}:${vendorId}`, 2 * 60_000, () => request<{
     provider?: Record<string, unknown>
     provider_categories?: Record<string, unknown>[]
     sections: { id: number; name: string; name_ar?: string; services: Record<string, unknown>[] }[]
     uncategorized: Record<string, unknown>[]
-  }>('vendor-menu', { language, query: { vendor_id: vendorId, serviceSetupImageSize: '375_240', userImageSize: '100_100' } })
+  }>('vendor-menu', { language, query: { vendor_id: vendorId, serviceSetupImageSize: '375_240', userImageSize: '100_100' } }),
+  { maxStaleMs: 15 * 60_000 })
 }
 
 export type CheckoutItem = { service_vendor_mapp_id: number; quantity: number }
@@ -735,8 +771,10 @@ export async function confirmSandboxBooking(input: {
 
 export async function loadAddresses() {
   const language = await getAppLanguage()
-  const rows = await request<Record<string, unknown>[]>('get-addresses', { language })
-  return rows.map(row => mapAddress(row, language))
+  return cachedResource(`addresses:${await cacheUser()}:${language}`, 30_000, async () => {
+    const rows = await request<Record<string, unknown>[]>('get-addresses', { language })
+    return rows.map(row => mapAddress(row, language))
+  }, { maxStaleMs: 2 * 60_000 })
 }
 
 export async function getStates(): Promise<HelpyState[]> {
@@ -768,7 +806,10 @@ export async function getCities(stateId: number, options: { force?: boolean } = 
 }
 
 export async function storeAddress(input: HelpyAddressInput) {
-  return persistAddress(input)
+  return persistAddress(input).finally(() => {
+    invalidateApiCache('addresses:')
+    invalidateApiCache('home:')
+  })
 }
 
 function persistAddress(input: HelpyAddressInput, userAddressId?: string) {
@@ -802,34 +843,45 @@ function persistAddress(input: HelpyAddressInput, userAddressId?: string) {
 
 /** The backend exposes no separate update route; store-address is its add/update upsert. */
 export async function updateAddress(input: HelpyAddressInput & { id: string }) {
-  return persistAddress(input, input.id)
+  return persistAddress(input, input.id).finally(() => {
+    invalidateApiCache('addresses:')
+    invalidateApiCache('home:')
+  })
 }
 
 export async function deleteAddress(id: string) {
   return request<unknown>(`delete-address/${encodeURIComponent(id)}`, { method: 'DELETE' })
+    .finally(() => {
+      invalidateApiCache('addresses:')
+      invalidateApiCache('home:')
+    })
 }
 
 export async function getProfile(accessToken?: string): Promise<HelpyProfile> {
-  const raw = await request<Record<string, unknown>>('get-user-profile', { accessToken, query: { userImageSize: '100_100' } })
-  const wallet = raw.wallet && typeof raw.wallet === 'object' ? raw.wallet as Record<string, unknown> : {}
-  return {
-    id: numberValue(value(raw, 'id', 'user_id')),
-    name: stringValue(value(raw, 'name_english', 'name')),
-    nameAr: stringValue(raw.name_ar),
-    email: stringValue(raw.email),
-    phone: stringValue(raw.phone_number),
-    about: stringValue(value(raw, 'about_me_english', 'about_me')),
-    image: imageFrom(value(raw, 'user_profile_image_url', 'profile_photo')),
-    walletBalance: numberValue(value(wallet, 'balance', 'wallet_balance', 'amount')),
-    raw,
+  const load = async () => {
+    const raw = await request<Record<string, unknown>>('get-user-profile', { accessToken, query: { userImageSize: '100_100' } })
+    const wallet = raw.wallet && typeof raw.wallet === 'object' ? raw.wallet as Record<string, unknown> : {}
+    return {
+      id: numberValue(value(raw, 'id', 'user_id')),
+      name: stringValue(value(raw, 'name_english', 'name')),
+      nameAr: stringValue(raw.name_ar),
+      email: stringValue(raw.email),
+      phone: stringValue(raw.phone_number),
+      about: stringValue(value(raw, 'about_me_english', 'about_me')),
+      image: imageFrom(value(raw, 'user_profile_image_url', 'profile_photo')),
+      walletBalance: numberValue(value(wallet, 'balance', 'wallet_balance', 'amount')),
+      raw,
+    }
   }
+  if (accessToken) return load()
+  return cachedResource(`profile:${await cacheUser()}`, 30_000, load, { maxStaleMs: 2 * 60_000 })
 }
 
 export async function updateProfile(input: { name: string; email: string; phone: string; about: string; nameAr?: string; photo?: PhotoUpload }) {
   return request<Record<string, unknown>>('update-user-profile', {
     method: 'POST',
     multipart: { name: input.name, name_ar: input.nameAr ?? '', email: input.email, phone_number: input.phone, about_me: input.about, profile_photo: input.photo },
-  })
+  }).finally(() => invalidateApiCache('profile:'))
 }
 
 export async function updateCustomerLanguage(language: AppLanguage) {
@@ -841,18 +893,22 @@ export async function deleteCustomerAccount() {
 }
 
 export async function getCustomerPolicies(signal?: AbortSignal, language?: AppLanguage): Promise<CustomerPolicy[]> {
-  const raw = await request<Record<string, unknown>>('policy', { public: true, signal, language })
-  const fields = {
-    terms: 'customer-terms-of-service',
-    privacy: 'customer-privacy-policy',
-    cancellation: 'customer-cancellation-policy',
-    faq: 'customer-faqs',
-  } as const
-  return (Object.keys(fields) as CustomerPolicy['key'][]).flatMap(key => {
-    // The API can return its database language suffix, but the web routes expect /ar.
-    const url = stringValue(raw[fields[key]]).trim().replace(/\/_ar\/?$/i, '/ar')
-    return /^https?:\/\/[^\s/]+\/[^\s]+$/i.test(url) ? [{ key, url }] : []
-  })
+  const locale = language ?? await getAppLanguage()
+  if (signal?.aborted) throw Object.assign(new Error('Aborted'), { name: 'AbortError' })
+  return cachedResource(`policies:${locale}`, 60 * 60_000, async () => {
+    const raw = await request<Record<string, unknown>>('policy', { public: true, language: locale })
+    const fields = {
+      terms: 'customer-terms-of-service',
+      privacy: 'customer-privacy-policy',
+      cancellation: 'customer-cancellation-policy',
+      faq: 'customer-faqs',
+    } as const
+    return (Object.keys(fields) as CustomerPolicy['key'][]).flatMap(key => {
+      // The API can return its database language suffix, but the web routes expect /ar.
+      const url = stringValue(raw[fields[key]]).trim().replace(/\/_ar\/?$/i, '/ar')
+      return /^https?:\/\/[^\s/]+\/[^\s]+$/i.test(url) ? [{ key, url }] : []
+    })
+  }, { persist: true, maxStaleMs: 24 * 60 * 60_000 })
 }
 
 export async function getWalletHistory(signal?: AbortSignal, language?: AppLanguage): Promise<WalletTransaction[]> {
@@ -868,17 +924,20 @@ export async function getWalletHistory(signal?: AbortSignal, language?: AppLangu
 
 export async function getFavoriteServices(accessToken: string, signal?: AbortSignal): Promise<HomeService[]> {
   const language = await getAppLanguage()
-  const rows = await request<Record<string, unknown>[]>('my-favorites', { accessToken, signal, language,
-    query: { serviceSetupImageSize: '375_240' },
-  })
-  return rows.flatMap(row => {
-    if (!row.service_setup || typeof row.service_setup !== 'object') return []
-    const setup = row.service_setup as Record<string, unknown>
-    const id = numberValue(row.service_vendor_mapp_id)
-    if (id <= 0 || !Number.isSafeInteger(id) || numberValue(setup.service_vendor_mapp_id) !== id) return []
-    const service = mapService(setup, undefined, language)
-    return [{ ...service, image: businessServicePhotos(setup)[0] || service.image }]
-  })
+  if (signal?.aborted) throw Object.assign(new Error('Aborted'), { name: 'AbortError' })
+  return cachedResource(`favorites:${await cacheUser()}:${language}`, 30_000, async () => {
+    const rows = await request<Record<string, unknown>[]>('my-favorites', { accessToken, language,
+      query: { serviceSetupImageSize: '375_240' },
+    })
+    return rows.flatMap(row => {
+      if (!row.service_setup || typeof row.service_setup !== 'object') return []
+      const setup = row.service_setup as Record<string, unknown>
+      const id = numberValue(row.service_vendor_mapp_id)
+      if (id <= 0 || !Number.isSafeInteger(id) || numberValue(setup.service_vendor_mapp_id) !== id) return []
+      const service = mapService(setup, undefined, language)
+      return [{ ...service, image: businessServicePhotos(setup)[0] || service.image }]
+    })
+  }, { maxStaleMs: 2 * 60_000 })
 }
 
 const favoriteWrites = new Map<string, Promise<HomeService[]>>()
@@ -899,6 +958,7 @@ export function setServiceFavorite(accessToken: string, service: HomeService, sa
     await request('favorites-add-remove', { accessToken, form: {
       service_vendor_mapp_id: serviceId, provider_id: service.vendorId, user_id: profile.id,
     } })
+    invalidateApiCache('favorites:')
     return getFavoriteServices(accessToken)
   }).finally(() => { if (favoriteWrites.get(accessToken) === task) favoriteWrites.delete(accessToken) })
   favoriteWrites.set(accessToken, task)
@@ -1009,9 +1069,11 @@ export type BookingCancellationReason = { id: number; label: string }
 
 export async function getBookingCancellationReasons(): Promise<BookingCancellationReason[]> {
   const language = await getAppLanguage()
-  const rows = await request<Record<string, unknown>[]>('get-booking-cancel-reason-list', { language })
-  return rows.map(row => ({ id: Number(row.booking_cancel_reason_id), label: localized(row, 'reason', language) }))
-    .filter(reason => Number.isSafeInteger(reason.id) && reason.id > 0 && reason.label)
+  return cachedResource(`cancellation-reasons:${language}`, 60 * 60_000, async () => {
+    const rows = await request<Record<string, unknown>[]>('get-booking-cancel-reason-list', { language })
+    return rows.map(row => ({ id: Number(row.booking_cancel_reason_id), label: localized(row, 'reason', language) }))
+      .filter(reason => Number.isSafeInteger(reason.id) && reason.id > 0 && reason.label)
+  }, { persist: true, maxStaleMs: 24 * 60 * 60_000 })
 }
 
 export function cancelBooking(bookingId: string, reasonId: number) {
@@ -1038,24 +1100,34 @@ export async function sendCustomerSupport({ name, email, message }: { name: stri
 
 export async function getNotifications(): Promise<HelpyNotification[]> {
   const language = await getAppLanguage()
-  const rows = await request<Record<string, unknown>[]>('get-notification-history-list', { language })
-  return rows.map(raw => ({
-    id: stringValue(value(raw, 'notification_history_id', 'id')),
-    title: localized(raw, 'title', language) || localized(raw, 'notification_title', language) || appText(language, 'Helpy update'),
-    message: localized(raw, 'message', language) || localized(raw, 'body', language) || localized(raw, 'description', language),
-    createdAt: stringValue(value(raw, 'created_at', 'created_at_formatted')),
-    unread: !['1', 'true', 'read'].includes(stringValue(value(raw, 'is_read', 'status')).toLowerCase()),
-    bookingId: stringValue(value(raw, 'booking_id')) || undefined,
-    raw,
-  }))
+  return cachedResource(`notifications:${await cacheUser()}:${language}`, 15_000, async () => {
+    const rows = await request<Record<string, unknown>[]>('get-notification-history-list', { language })
+    return rows.map(raw => ({
+      id: stringValue(value(raw, 'notification_history_id', 'id')),
+      title: localized(raw, 'title', language) || localized(raw, 'notification_title', language) || appText(language, 'Helpy update'),
+      message: localized(raw, 'message', language) || localized(raw, 'body', language) || localized(raw, 'description', language),
+      createdAt: stringValue(value(raw, 'created_at', 'created_at_formatted')),
+      unread: !['1', 'true', 'read'].includes(stringValue(value(raw, 'is_read', 'status')).toLowerCase()),
+      bookingId: stringValue(value(raw, 'booking_id')) || undefined,
+      raw,
+    }))
+  }, { maxStaleMs: 2 * 60_000 })
 }
 
 export async function markNotificationRead(id: string) {
   return request<unknown>('notification-mark-as-read', { method: 'POST', form: { notification_history_id: id } })
+    .finally(() => {
+      invalidateApiCache('notifications:')
+      invalidateApiCache('home:')
+    })
 }
 
 export async function markAllNotificationsRead() {
   return request<unknown>('notification-mark-all-as-read', { method: 'POST' })
+    .finally(() => {
+      invalidateApiCache('notifications:')
+      invalidateApiCache('home:')
+    })
 }
 
 export async function logout() {
@@ -1068,7 +1140,7 @@ export async function saveCustomerDeviceToken(accessToken: string, platform: 'io
     method: 'POST',
     form: { device_type: platform, device_id: await getOrCreateDeviceId(), device_token: token },
   })
-  if (data?.registered !== Boolean(token)) throw new Error('Helpy couldn’t update device notifications.')
+  if (Boolean(data?.registered) !== Boolean(token)) throw new Error('Helpy couldn’t update device notifications.')
 }
 
 export type LiveActivityArtwork = { pending?: string; confirmed?: string; logo?: string }
@@ -1091,8 +1163,10 @@ export type ServiceBranch = { id: number; name: string; name_ar?: string; addres
 export async function getServiceBranches(serviceVendorMapId: number) {
   const language = await getAppLanguage()
   try {
-    const { branches } = await request<{ branches: ServiceBranch[] }>(`services/${serviceVendorMapId}/branches`, { language })
-    return branches.map(branch => ({ ...branch, name: localized(branch, 'name', language), address: localized(branch, 'address', language) }))
+    return await cachedResource(`service-branches:${language}:${serviceVendorMapId}`, 10 * 60_000, async () => {
+      const { branches } = await request<{ branches: ServiceBranch[] }>(`services/${serviceVendorMapId}/branches`, { language })
+      return branches.map(branch => ({ ...branch, name: localized(branch, 'name', language), address: localized(branch, 'address', language) }))
+    }, { maxStaleMs: 60 * 60_000 })
   } catch (cause) {
     if (cause instanceof HelpyApiError && cause.status === 404) return []
     throw cause

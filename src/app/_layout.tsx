@@ -3,7 +3,7 @@ import { StatusBar } from 'expo-status-bar'
 import { Platform } from 'react-native'
 import { useReducedMotion } from '../components/auth/useReducedMotion'
 import { BookingActivitySync } from '../components/booking/BookingActivitySync'
-import { FirebaseScreenTracking } from '../components/FirebaseRuntime'
+import { FirebaseBookingNotifications, FirebaseScreenTracking } from '../components/FirebaseRuntime'
 import { useAppLanguage } from '../lib/app-language'
 import { BookingChatProvider } from '../lib/booking-chat'
 import { DiscoveryCategoryProvider } from '../lib/discovery-category'
@@ -20,6 +20,7 @@ export default function RootLayout() {
       <BookingChatProvider>
         <StatusBar style="dark" />
         <BookingActivitySync />
+        <FirebaseBookingNotifications />
         <FirebaseScreenTracking />
         <Stack screenOptions={{ headerShown: false, animation: reduceMotion ? 'none' : animation, gestureEnabled: true }}>
           <Stack.Screen name="index" options={{ animation: 'none', contentStyle: { backgroundColor: colors.white } }} />

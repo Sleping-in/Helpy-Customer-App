@@ -22,7 +22,7 @@
     },
     "android": {
       "package": "com.pass.helpy_user",
-      "versionCode": 47,
+      "versionCode": 48,
       "adaptiveIcon": {
         "backgroundColor": "#ffffff",
         "foregroundImage": "./assets/helpy/launcher/android-foreground.png",

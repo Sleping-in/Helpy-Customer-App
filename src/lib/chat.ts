@@ -1,6 +1,7 @@
 import { randomUUID } from 'expo-crypto'
 import type { AppLanguage } from './app-language'
-import { helpyApiUrl, request, type PhotoUpload } from './helpy-api'
+import type { ChatAttachment, ChatAttachmentUpload } from './chat-attachment'
+import { helpyApiUrl, request } from './helpy-api'
 
 export const bookingChatNotification = 'booking_chat_message'
 
@@ -9,9 +10,10 @@ export type ChatMessage = {
   clientId?: string
   fromId: string
   body: string
-  type: 'text' | 'image'
+  type: 'text' | 'image' | 'file'
   sent: string
   read: string
+  attachment?: ChatAttachment
   photoUrl?: string
   privatePhoto?: boolean
 }
@@ -37,6 +39,11 @@ type ChatRow = {
   read?: string
   photo?: boolean
   photo_url?: string | null
+  attachment_url?: string | null
+  attachment_name?: string | null
+  attachment_mime_type?: string | null
+  attachment_size?: number | null
+  attachment_kind?: ChatAttachment['kind'] | null
 }
 
 export type BookingChatStatus = {
@@ -49,15 +56,28 @@ function chatPath(bookingId: string) {
 }
 
 function mapMessage(bookingId: string, row: ChatRow): ChatMessage {
+  const attachmentUrl = row.photo
+    ? helpyApiUrl(chatPath(bookingId) + '/messages/' + encodeURIComponent(row.id) + '/photo')
+    : row.attachment_url ?? row.photo_url ?? undefined
+  const mimeType = row.attachment_mime_type ?? (row.photo || row.photo_url ? 'image/jpeg' : '')
+  const kind = row.attachment_kind ?? (mimeType.startsWith('image/') ? 'image' : 'file')
+  const attachment = attachmentUrl ? {
+    uri: attachmentUrl,
+    name: row.attachment_name || (kind === 'image' ? 'Photo' : 'Attachment'),
+    mimeType,
+    size: row.attachment_size ?? 0,
+    kind,
+  } satisfies ChatAttachment : undefined
   return {
     id: row.id,
     clientId: row.client_id,
     fromId: String(row.sender_id),
     body: row.body,
-    type: row.photo || row.photo_url ? 'image' : 'text',
+    type: attachment ? (kind === 'image' ? 'image' : 'file') : 'text',
     sent: row.sent,
     read: row.read ?? '',
-    photoUrl: row.photo ? helpyApiUrl(chatPath(bookingId) + '/messages/' + encodeURIComponent(row.id) + '/photo') : row.photo_url ?? undefined,
+    attachment,
+    photoUrl: kind === 'image' ? attachmentUrl : undefined,
     privatePhoto: Boolean(row.photo),
   }
 }
@@ -124,10 +144,12 @@ export function chatMessageTime(sent: string | number | undefined, language: App
   return chatClock[language].format(timestamp)
 }
 
-export function createChatMessage(ownId: string, body: string, photo?: PhotoUpload): ChatMessage {
+export function createChatMessage(ownId: string, body: string, attachment?: ChatAttachmentUpload): ChatMessage {
   const id = randomUUID()
   return {
-    id, clientId: id, fromId: ownId, body, type: photo ? 'image' : 'text', photoUrl: photo?.uri,
+    id, clientId: id, fromId: ownId, body,
+    type: attachment ? (attachment.kind === 'image' ? 'image' : 'file') : 'text',
+    attachment, photoUrl: attachment?.kind === 'image' ? attachment.uri : undefined,
     sent: String(Date.now()), read: '',
   }
 }
@@ -136,9 +158,18 @@ export async function markChatMessagesRead(bookingId: string, throughId: string,
   await request(chatPath(bookingId) + '/read', { signal, json: { through_id: throughId } })
 }
 
-export async function sendChatMessage(bookingId: string, message: ChatMessage, photo?: PhotoUpload) {
+export async function sendChatMessage(bookingId: string, message: ChatMessage, attachment?: ChatAttachmentUpload) {
   const data = { client_id: message.clientId ?? message.id, body: message.body }
-  const saved = await request<ChatRow>(chatPath(bookingId) + '/messages', photo
-    ? { multipart: { ...data, image: photo } } : { json: data })
+  const saved = await request<ChatRow>(chatPath(bookingId) + '/messages', attachment
+    ? {
+        multipart: {
+          ...data,
+          attachment,
+          attachment_name: attachment.name,
+          attachment_mime_type: attachment.mimeType,
+          attachment_size: attachment.size,
+        },
+      }
+    : { json: data })
   return mapMessage(bookingId, saved)
 }

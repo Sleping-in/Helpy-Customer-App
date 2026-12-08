@@ -2,6 +2,9 @@ import * as Location from 'expo-location'
 import type { LocationGeocodedAddress } from 'expo-location'
 import { Platform } from 'react-native'
 import HelpyPlaces from '../../modules/helpy-places'
+import { coordinatesOf, haversineKm } from './distance'
+
+export { haversineKm } from './distance'
 
 export const QATAR_BOUNDS = {
   minLat: 24.4,
@@ -330,15 +333,11 @@ export function matchNamedItem<T extends { name: string }>(items: T[], ...candid
   return undefined
 }
 
-export function haversineKm(a: { latitude: number; longitude: number }, b: { latitude: number; longitude: number }) {
-  const toRad = (value: number) => (value * Math.PI) / 180
-  const earth = 6371
-  const dLat = toRad(b.latitude - a.latitude)
-  const dLng = toRad(b.longitude - a.longitude)
-  const lat1 = toRad(a.latitude)
-  const lat2 = toRad(b.latitude)
-  const h = Math.sin(dLat / 2) ** 2 + Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLng / 2) ** 2
-  return 2 * earth * Math.asin(Math.sqrt(h))
+export async function availableDeviceLocation() {
+  if (!(await Location.getForegroundPermissionsAsync()).granted) return undefined
+  const recent = await Location.getLastKnownPositionAsync({ maxAge: 120_000, requiredAccuracy: 100 }).catch(() => null)
+  const position = recent ?? await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced })
+  return coordinatesOf(position.coords)
 }
 
 export function nearestByCoordinates<T extends { latitude?: number; longitude?: number }>(

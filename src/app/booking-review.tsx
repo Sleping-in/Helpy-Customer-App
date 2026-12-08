@@ -14,7 +14,9 @@ import {
 } from '../lib/booking'
 import { cartItems, getCheckoutAvailability } from '../lib/booking-availability'
 import { localBookingPayments, sandboxServerBookings } from '../lib/booking-config'
-import { confirmSandboxBooking, getDealQuote, getServiceBranches, getServiceDetails, HelpyApiError, loadAddresses, type CheckoutQuote, type DealQuote, type HomeAddress, type ServiceBranch } from '../lib/helpy-api'
+import { coordinatesOf, selectBookingBranch, type Point } from '../lib/distance'
+import { availableDeviceLocation } from '../lib/geocoding'
+import { addressCoordinates, confirmSandboxBooking, getDealQuote, getServiceBranches, getServiceDetails, HelpyApiError, loadAddresses, type CheckoutQuote, type DealQuote, type HomeAddress, type ServiceBranch } from '../lib/helpy-api'
 import { beginAddAddressDraft, consumePendingAddressSelection } from '../lib/address-draft'
 import { hasUserSession, readSelectedAddressId } from '../lib/session'
 import { createTapBooking, getTapBookingTotal, queueTapCheckout } from '../lib/tap-booking'
@@ -23,6 +25,7 @@ import { colors, radius, space } from '../lib/theme'
 type Sheet = 'branch' | 'address' | 'test-address' | 'card' | 'test-card' | 'declined'
 type TestResult = 'confirmed' | 'requested' | 'declined'
 const NO_BRANCHES: ServiceBranch[] = []
+const branchLocationTimeout = 2_500
 const priceOf = (base: number, offer?: ServiceBranch) => offer ? offer.price_minor / 100 : base
 
 async function checkoutDealQuotes(lines: CheckoutLine[], branchId?: number) {
@@ -51,6 +54,7 @@ export default function CheckoutScreen() {
   const [branchFailure, setBranchFailure] = useState('')
   const [addressId, setAddressId] = useState('')
   const [addresses, setAddresses] = useState<HomeAddress[]>()
+  const [deviceLocation, setDeviceLocation] = useState<Point | null>()
   const [signedIn, setSignedIn] = useState<boolean>()
   const [testAddresses, setTestAddresses] = useState<HomeAddress[]>([])
   const [addressName, setAddressName] = useState('')
@@ -115,12 +119,37 @@ export default function CheckoutScreen() {
 
   const entries = branchOffers?.key === branchesKey ? branchOffers.values : undefined
   const branches = entries?.[0]?.filter(offer => entries.every(offers => offers.some(item => item.id === offer.id))) ?? NO_BRANCHES
-  const branch = branches.find(offer => offer.id === branchId) ?? branches[0]
+  const bookingType = lines[0]?.service.bookingTypeId ?? (Number(lines[0]?.service.raw.booking_type_id) || 1)
+  const allAddresses = [...(addresses ?? []), ...testAddresses]
+  const address = allAddresses.find(item => item.id === addressId) ?? allAddresses.find(item => item.isDefault) ?? allAddresses[0]
+  const savedLocation = addressCoordinates(address)
+  const canRankBranches = bookingType === 1 && branches.length > 1 && branches.some(coordinatesOf)
+  const waitingForLocation = canRankBranches && !branches.some(offer => offer.id === branchId)
+    && !savedLocation && deviceLocation === undefined
+  const addressesResolved = addresses !== undefined || addressError
+
+  useEffect(() => {
+    if (!waitingForLocation) return
+    let active = true
+    function finish(point?: Point) {
+      if (!active) return
+      active = false
+      clearTimeout(timer)
+      setDeviceLocation(point ?? null)
+    }
+    const timer = setTimeout(finish, branchLocationTimeout)
+    if (addressesResolved) void availableDeviceLocation().then(finish).catch(() => finish())
+    return () => {
+      active = false
+      clearTimeout(timer)
+    }
+  }, [addressesResolved, waitingForLocation])
+
+  const branch = waitingForLocation ? undefined
+    : selectBookingBranch(branches, branchId, canRankBranches ? savedLocation ?? deviceLocation ?? undefined : undefined)
   const requiresBranch = entries?.some(values => values.length > 0)
   const selectedBranch = Number(branch?.id) || 0
   const canLoadTimes = !!entries && (!requiresBranch || !!selectedBranch)
-  const allAddresses = [...(addresses ?? []), ...testAddresses]
-  const address = allAddresses.find(item => item.id === addressId) ?? allAddresses.find(item => item.isDefault) ?? allAddresses[0]
   const rowOffer = (index: number) => entries?.[index]?.find(offer => offer.id === branch?.id)
   const hasDeals = lines.some(line => line.deal)
   const priceKey = `${selectedBranch}/${revision}/${lines.map(({ service, deal }) => `${service.serviceVendorMapId}:${deal?.promoCodeId ?? ''}`).join(',')}`
@@ -152,7 +181,6 @@ export default function CheckoutScreen() {
   const currentSlots = slots?.key === slotKey ? slots.values : undefined
   const quote = slots?.key === slotKey ? slots.quote : undefined
   const onlineAppointment = quote?.digital_booking ?? (lines.length > 0 && lines.every(line => line.service.bookingTypeId === 2))
-  const bookingType = lines[0]?.service.bookingTypeId ?? (Number(lines[0]?.service.raw.booking_type_id) || 1)
   const atBranch = Boolean(branch && bookingType === 1)
   const hasLocation = onlineAppointment || atBranch || Boolean(address)
   const liveTotalMinor = count === 1 && livePrice?.key === priceKey ? livePrice.totalMinor : undefined
@@ -389,7 +417,7 @@ export default function CheckoutScreen() {
         })}><Text style={ui.link}>{t('+  Add services')}</Text></Pressable>
         {branchError ? <Pressable accessibilityRole="button" onPress={() => setRevision(value => value + 1)}>
           <Text style={ui.link}>{t(branchError)}</Text>
-        </Pressable> : !entries ? <ActivityIndicator accessibilityLabel={t('Checking branches')} color={colors.blue} />
+        </Pressable> : !entries || waitingForLocation ? <ActivityIndicator accessibilityLabel={t('Checking branches')} color={colors.blue} />
           : branch ? <LocationRow icon="location-outline" label={t('Branch')} value={branch.name}
             onPress={() => openLocation('branch', String(branch.id))} />
           : requiresBranch ? <Text accessibilityRole="alert" style={ui.copy}>{t('These services aren’t available together at one branch.')}</Text> : null}
@@ -397,14 +425,20 @@ export default function CheckoutScreen() {
           <View style={styles.optionIcon}><Ionicons name="laptop-outline" size={22} color={colors.blue} /></View>
           <Text style={ui.label}>{t('Online')}</Text>
         </View> : null}
-        {entries && !atBranch && !onlineAppointment && <LocationRow icon="home-outline" label={t('Saved address')}
+        {entries && !waitingForLocation && !atBranch && !onlineAppointment && <LocationRow icon="home-outline" label={t('Saved address')}
           value={address?.title ?? (addressError ? t('Couldn’t load addresses') : t('Choose an address'))}
           onPress={() => openLocation('address', address?.id ?? '')} />}
         <View style={ui.rule} />
         <TimePicker firstDate={firstDate} date={date} slots={currentSlots ?? []} selected={chosen?.slot ?? ''}
-          loading={!branchError && !slotError && !currentSlots && !(entries && requiresBranch && !branch)}
+          loading={!branchError && !slotError && !currentSlots && (waitingForLocation || !(entries && requiresBranch && !branch))}
           error={branchError || slotError} taken={taken} onDate={setDay}
-          onTime={slot => { if (!paying.current) { setSelection(slot); setTaken(''); setPaymentNotice('') } }}
+          onTime={slot => {
+            if (paying.current) return
+            if (selectedBranch) setBranchId(selectedBranch)
+            setSelection(slot)
+            setTaken('')
+            setPaymentNotice('')
+          }}
           retry={() => setRevision(value => value + 1)} />
       </>}
     </ScrollView>

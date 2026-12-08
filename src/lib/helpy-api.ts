@@ -1,6 +1,7 @@
 import { cachedResource, invalidateApiCache } from './api-cache'
 import { getOrCreateDeviceId, readAccessToken, readSessionUserId } from './session'
 import { appText, currentAppLanguage, getAppLanguage, type AppLanguage } from './app-language'
+import { savedAddressCoordinates } from './distance'
 
 const DEFAULT_API_BASE = 'https://admin.helpyapp.tech/api/v1'
 const API_BASE = (process.env.EXPO_PUBLIC_HELPY_API_BASE || DEFAULT_API_BASE).replace(/\/$/, '')
@@ -62,7 +63,11 @@ export type HomeDeal = DealQuote & {
 
 export type BusinessService = HomeService & { photos: string[] }
 export type BusinessServiceGroup = { id: number; name: string; services: BusinessService[] }
-export type BusinessDetails = Omit<HomeBusiness, 'services' | 'coverImage' | 'raw'> & { about: string; groups: BusinessServiceGroup[] }
+export type BusinessDetails = Omit<HomeBusiness, 'services' | 'coverImage' | 'raw'> & {
+  about: string
+  groups: BusinessServiceGroup[]
+  storefrontBanner: string
+}
 
 export type HomeAddress = {
   id: string
@@ -180,16 +185,7 @@ export function setRequestLocation(point?: { latitude: number; longitude: number
 }
 
 export function addressCoordinates(address?: HomeAddress) {
-  if (!address) return undefined
-  const read = (raw: Record<string, unknown>) => {
-    const pick = (keys: string[]) => keys.map(key => raw[key]).find(item => item !== null && item !== undefined && item !== '')
-    const latitude = Number(pick(['latitude', 'latitute', 'lat']))
-    const longitude = Number(pick(['longitude', 'longtitude', 'lng', 'lon']))
-    const valid = Number.isFinite(latitude) && Number.isFinite(longitude) && Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180 && !(latitude === 0 && longitude === 0)
-    return valid ? { latitude, longitude } : undefined
-  }
-  const nested = address.raw.location && typeof address.raw.location === 'object' ? address.raw.location as Record<string, unknown> : undefined
-  return read(address.raw) || (nested ? read(nested) : undefined)
+  return savedAddressCoordinates(address)
 }
 
 const value = (record: Record<string, unknown>, ...keys: string[]) => keys.map(key => record[key]).find(item => item !== null && item !== undefined && item !== '')
@@ -516,8 +512,7 @@ export async function loadHomeData(options: { force?: boolean; language?: AppLan
   const key = `home:${await cacheUser()}:${language}`
   const value = await cachedResource(key, 60_000, () => fetchHomeData(language), {
     force: options.force,
-    maxStaleMs: 24 * 60 * 60_000,
-    persist: true,
+    maxStaleMs: 2 * 60_000,
   })
   homePreview = { language, businesses: [...value.homeProviders, ...value.businesses] }
   return value
@@ -697,6 +692,7 @@ async function fetchBusinessDetails(vendorId: number, language: AppLanguage): Pr
     name: localized(profile, 'name', language) || base?.name || localized(rows[0] || {}, 'created_by_name', language) || appText(language, 'Service provider'),
     category: providerCategoryName(menu?.provider_categories, language) || base?.category || groups[0]?.services[0]?.category || appText(language, 'Services'),
     image: logo,
+    storefrontBanner: imageFrom(profile.storefront_banner_url),
     rating: numberValue(value(profile, 'rateing', 'rating', 'average_rating'), base?.rating),
     about: clean(about),
     groups,
@@ -1158,7 +1154,17 @@ export async function saveBookingLiveActivity(accessToken: string, input: {
   return request('booking-live-activity', { accessToken, form })
 }
 
-export type ServiceBranch = { id: number; name: string; name_ar?: string; address: string; address_ar?: string; price_minor: number; duration_minutes: number }
+export type ServiceBranch = {
+  id: number
+  name: string
+  name_ar?: string
+  address: string
+  address_ar?: string
+  latitude?: number | string | null
+  longitude?: number | string | null
+  price_minor: number
+  duration_minutes: number
+}
 
 export async function getServiceBranches(serviceVendorMapId: number) {
   const language = await getAppLanguage()

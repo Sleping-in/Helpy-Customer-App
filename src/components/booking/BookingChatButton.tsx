@@ -49,8 +49,8 @@ export function FloatingBookingChat({ cartVisible, tabBarHeight }: { cartVisible
           <Text numberOfLines={1} style={styles.name}>{booking.provider}</Text>
           <Text numberOfLines={1} style={styles.detail}>{t('Booking {reference} · {service}', { reference: booking.reference, service: booking.service })}</Text>
           {booking.scheduledAt ? <Text style={styles.detail}>{chatMessageTime(booking.scheduledAt, language)}</Text> : null}
-          <Text numberOfLines={1} style={styles.snippet}>{message.attachment?.name
-            || (message.type === 'image' ? t('Photo attachment') : message.body)}</Text>
+          <Text numberOfLines={1} style={styles.snippet}>{message.type === 'image' ? t('Photo attachment')
+            : message.attachment?.name || message.body}</Text>
           <Text style={styles.detail}>{chatMessageTime(message.sent, language)}</Text>
         </View>
         <Ionicons name={rtl ? 'chevron-back' : 'chevron-forward'} size={17} color={colors.muted} accessible={false} />

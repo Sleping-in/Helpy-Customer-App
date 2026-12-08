@@ -1,8 +1,9 @@
+import { requireOptionalNativeModule } from 'expo'
 import { File } from 'expo-file-system'
 import { Platform } from 'react-native'
 import type { FileUpload } from './helpy-api'
 
-export type ChatAttachmentKind = 'image' | 'pdf' | 'archive' | 'audio' | 'video' | 'file'
+export type ChatAttachmentKind = 'image' | 'pdf'
 
 export type ChatAttachment = {
   uri: string
@@ -10,38 +11,27 @@ export type ChatAttachment = {
   mimeType: string
   size: number
   kind: ChatAttachmentKind
-  file?: Blob
 }
 
 export type ChatAttachmentUpload = ChatAttachment & FileUpload
 
-export const chatAttachmentLimit = 20 * 1024 * 1024
-export const chatAttachmentLimitLabel = 'Choose a photo, PDF, ZIP, audio, or video up to 20 MB.'
+const MAX_PHOTO_BYTES = 5 * 1024 * 1024
+export const DEFAULT_CHAT_DOCUMENT_LIMIT_KB = 10 * 1024
 
 const mimeByExtension: Record<string, string> = {
   jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp',
-  heic: 'image/heic', heif: 'image/heif',
   pdf: 'application/pdf',
-  zip: 'application/zip',
-  mp4: 'video/mp4', mov: 'video/quicktime', m4v: 'video/x-m4v', webm: 'video/webm',
-  mp3: 'audio/mpeg', m4a: 'audio/mp4', aac: 'audio/aac', wav: 'audio/wav', ogg: 'audio/ogg', oga: 'audio/ogg',
 }
 
 const extensionByMime: Record<string, string> = {
   'image/jpeg': 'jpg', 'image/png': 'png', 'image/gif': 'gif', 'image/webp': 'webp',
-  'image/heic': 'heic', 'image/heif': 'heif', 'application/pdf': 'pdf', 'application/zip': 'zip',
-  'application/x-zip-compressed': 'zip', 'video/mp4': 'mp4', 'video/quicktime': 'mov',
-  'video/x-m4v': 'm4v', 'video/webm': 'webm', 'audio/mpeg': 'mp3', 'audio/mp4': 'm4a',
-  'audio/aac': 'aac', 'audio/wav': 'wav', 'audio/ogg': 'ogg',
+  'application/pdf': 'pdf',
 }
-const supportedMimeTypes = new Set(Object.values(mimeByExtension))
-export const chatPickerTypes = [
-  'image/*', 'application/pdf', 'application/zip', 'application/x-zip-compressed',
-  'audio/*', 'video/*',
-]
+const chatPickerTypes = Object.keys(extensionByMime)
+const photoPickerTypes = chatPickerTypes.filter(type => type.startsWith('image/'))
 
 function extensionOf(name: string) {
-  return name.split('.').pop()?.toLowerCase() ?? ''
+  return /\.([a-z0-9]+)$/i.exec(name)?.[1].toLowerCase() ?? ''
 }
 
 function safeName(name: string, extension: string) {
@@ -51,32 +41,29 @@ function safeName(name: string, extension: string) {
   return `${(stem || 'attachment').slice(0, 100)}.${extension}`
 }
 
-function attachmentKind(mimeType: string): ChatAttachmentKind {
-  if (mimeType.startsWith('image/')) return 'image'
-  if (mimeType === 'application/pdf') return 'pdf'
-  if (mimeType === 'application/zip' || mimeType === 'application/x-zip-compressed') return 'archive'
-  if (mimeType.startsWith('audio/')) return 'audio'
-  if (mimeType.startsWith('video/')) return 'video'
-  return 'file'
-}
-
-function createAttachment(uri: string, name: string, size: number | undefined, file: Blob, reportedMime?: string): ChatAttachmentUpload {
-  const extension = extensionOf(name) || extensionByMime[reportedMime?.toLowerCase() ?? ''] || ''
-  const mimeType = mimeByExtension[extension] || (reportedMime?.toLowerCase().startsWith('image/') ? reportedMime.toLowerCase() : '')
-  if (!mimeType || !supportedMimeTypes.has(mimeType)) throw new Error('file-type')
-  if (!(size && size > 0 && size <= chatAttachmentLimit)) throw new Error('file-size')
+export function makeChatAttachment(
+  uri: string, name: string, file: Blob, documentLimitKb = DEFAULT_CHAT_DOCUMENT_LIMIT_KB, reportedMime = file.type,
+): ChatAttachmentUpload {
+  const reported = reportedMime.toLowerCase()
+  const suffix = extensionOf(name)
+  const mimeType = reported && reported !== 'application/octet-stream' ? reported : mimeByExtension[suffix]
+  if (!mimeType || !Object.hasOwn(extensionByMime, mimeType)) throw new Error('file-type')
+  const extension = mimeType === mimeByExtension[suffix] ? suffix : extensionByMime[mimeType]
+  const kind = mimeType === 'application/pdf' ? 'pdf' : 'image'
+  const limit = kind === 'pdf' ? documentLimitKb * 1024 : MAX_PHOTO_BYTES
+  if (!(file.size > 0 && file.size <= limit)) throw new Error(kind === 'pdf' ? 'pdf-size' : 'photo-size')
   return {
     uri,
-    name: safeName(name, extension),
-    file,
+    name: safeName(suffix && suffix !== extension ? name.slice(0, -(suffix.length + 1)) : name, extension),
+    file: file.type === mimeType ? file : file.slice(0, file.size, mimeType),
     mimeType,
-    size,
-    kind: attachmentKind(mimeType),
+    size: file.size,
+    kind,
   }
 }
 
-async function chooseWebFile(): Promise<ChatAttachmentUpload | undefined> {
-  return new Promise<ChatAttachmentUpload | undefined>(resolve => {
+function chooseWebFile(documentLimitKb: number): Promise<ChatAttachmentUpload | undefined> {
+  return new Promise((resolve, reject) => {
     const input = document.createElement('input')
     input.type = 'file'
     input.accept = chatPickerTypes.join(',')
@@ -89,12 +76,12 @@ async function chooseWebFile(): Promise<ChatAttachmentUpload | undefined> {
         resolve(undefined)
         return
       }
-      const uri = URL.createObjectURL(file)
       try {
-        resolve(createAttachment(uri, file.name, file.size, file, file.type))
+        const attachment = makeChatAttachment('', file.name, file, documentLimitKb)
+        if (attachment.kind === 'image') attachment.uri = URL.createObjectURL(file)
+        resolve(attachment)
       } catch (error) {
-        URL.revokeObjectURL(uri)
-        resolve(Promise.reject(error))
+        reject(error)
       }
     }
     input.oncancel = () => {
@@ -106,12 +93,26 @@ async function chooseWebFile(): Promise<ChatAttachmentUpload | undefined> {
   })
 }
 
-export async function chooseChatAttachment(): Promise<ChatAttachmentUpload | undefined> {
-  if (Platform.OS === 'web') return chooseWebFile()
-  const pick = await File.pickFileAsync({ mimeTypes: chatPickerTypes })
+export async function chooseChatAttachment(
+  documentLimitKb = DEFAULT_CHAT_DOCUMENT_LIMIT_KB, source: 'photos' | 'files' = 'files',
+): Promise<ChatAttachmentUpload | undefined> {
+  if (Platform.OS === 'web') return chooseWebFile(documentLimitKb)
+  if (source === 'photos' && requireOptionalNativeModule('ExponentImagePicker')) {
+    const picker = await import('expo-image-picker')
+    const pick = await picker.launchImageLibraryAsync({
+      mediaTypes: ['images'],
+      quality: 0.8,
+      preferredAssetRepresentationMode: picker.UIImagePickerPreferredAssetRepresentationMode.Compatible,
+    })
+    if (pick.canceled) return
+    const asset = pick.assets[0]
+    const file = new File(asset.uri)
+    return makeChatAttachment(asset.uri, asset.fileName ?? file.name, file, documentLimitKb, file.type || asset.mimeType)
+  }
+  const pick = await File.pickFileAsync({ mimeTypes: source === 'photos' ? photoPickerTypes : chatPickerTypes })
   if (pick.canceled) return
   const file = pick.result
-  return createAttachment(file.uri, file.name, file.size, file, file.type)
+  return makeChatAttachment(file.uri, file.name, file, documentLimitKb)
 }
 
 export function formatFileSize(size: number | undefined) {

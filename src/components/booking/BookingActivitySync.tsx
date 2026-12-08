@@ -21,6 +21,12 @@ const supported = Platform.OS === 'ios' && parseFloat(String(Platform.Version)) 
   && Boolean(requireOptionalNativeModule('ExpoWidgets'))
 const confirmedLeadTime = 2 * 60 * 60_000
 
+export async function clearCustomerBookingActivity() {
+  if (!supported) return
+  const { reconcileBookingActivity } = await import('./BookingActivity.ios')
+  await reconcileBookingActivity(undefined, () => true)
+}
+
 function SyncBookingActivity() {
   const { language, t } = useAppLanguage()
   const { bookings, items, loading, error } = useBookingRecords()
@@ -44,6 +50,7 @@ function SyncBookingActivity() {
     function refresh() {
       void hasUserSession().then(user => {
         if (user && activeEffect && AppState.currentState === 'active') return refreshBookingFeed(() => getBookings(language), language)
+        if (!user && activeEffect && AppState.currentState === 'active') return clearCustomerBookingActivity()
       }).catch(() => undefined)
     }
     if (AppState.currentState === 'active') refresh()

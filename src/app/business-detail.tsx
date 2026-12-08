@@ -55,7 +55,7 @@ async function loadStorefront(vendorId: number, sectionOnly: boolean, language: 
       const timeLeft = deadline - Date.now()
       if (timeLeft <= 0) { resolve(undefined); return }
       const timer = setTimeout(() => resolve(undefined), timeLeft)
-      Image.getSize(uri).then(({ width, height }) => {
+      Image.getSize(uri, (width, height) => {
         clearTimeout(timer)
         resolve(width > 0 && height > 0 ? { uri, width, height } : undefined)
       }, () => {
@@ -368,10 +368,10 @@ export default function BusinessDetailScreen() {
   const titleBusiness = business ?? previewBusiness
   const showHero = !sectionOnly && Boolean(titleBusiness || loading)
   const section = business?.groups.find(group => group.id === Number(sectionId))
-  const cover = storefront?.cover
-  const coverUri = cover && !failedPhotos.has(cover.uri) ? cover.uri : undefined
+  const bannerUri = business?.storefrontBanner
+  const coverUri = [bannerUri, storefront?.cover?.uri].find(uri => uri && !failedPhotos.has(uri))
   const contentWidth = width - insets.left - insets.right
-  const coverHeight = Math.round(Math.min(contentWidth, 520) * 0.87)
+  const coverHeight = Math.round(Math.min(contentWidth, 520) * (coverUri && coverUri === bannerUri ? 9 / 16 : 0.87))
   const onPhotoError = (uri: string) => setFailedPhotos(previous => new Set(previous).add(uri))
   const query = search.trim().toLocaleLowerCase()
   const groups = business?.groups ?? []

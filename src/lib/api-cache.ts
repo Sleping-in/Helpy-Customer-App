@@ -35,8 +35,9 @@ async function hydrate() {
       const stored = Platform.OS === 'web'
         ? globalThis.localStorage?.getItem(STORAGE_KEY) ?? null
         : cacheFile().exists ? await cacheFile().text() : null
-      const entries = Object.entries(parseStored(stored))
-        .filter(([, entry]) => entry && Number.isFinite(entry.at))
+      const storedEntries = Object.entries(parseStored(stored))
+      const entries = storedEntries
+        .filter(([key, entry]) => !key.startsWith('home:') && entry && Number.isFinite(entry.at))
         .sort(([, first], [, second]) => second.at - first.at)
         .slice(0, MAX_ENTRIES)
       if (expectedGeneration !== generation) return
@@ -44,6 +45,7 @@ async function hydrate() {
         memory.set(key, entry)
         persistentKeys.add(key)
       }
+      if (storedEntries.some(([key]) => key.startsWith('home:'))) writeStoredCache()
     } catch {
       // Cache failures must never block API requests.
     }
@@ -60,22 +62,26 @@ function trimMemory() {
   })
 }
 
+function writeStoredCache() {
+  try {
+    const stored: StoredCache = {}
+    persistentKeys.forEach(key => {
+      const entry = memory.get(key)
+      if (entry) stored[key] = entry
+    })
+    const value = JSON.stringify(stored)
+    if (Platform.OS === 'web') globalThis.localStorage?.setItem(STORAGE_KEY, value)
+    else cacheFile().write(value)
+  } catch {
+    // A storage quota or filesystem issue should not affect the screen.
+  }
+}
+
 function persist() {
   if (persistTimer) clearTimeout(persistTimer)
   persistTimer = setTimeout(() => {
     persistTimer = undefined
-    try {
-      const stored: StoredCache = {}
-      persistentKeys.forEach(key => {
-        const entry = memory.get(key)
-        if (entry) stored[key] = entry
-      })
-      const value = JSON.stringify(stored)
-      if (Platform.OS === 'web') globalThis.localStorage?.setItem(STORAGE_KEY, value)
-      else cacheFile().write(value)
-    } catch {
-      // A storage quota or filesystem issue should not affect the screen.
-    }
+    writeStoredCache()
   }, 250)
 }
 
@@ -90,8 +96,10 @@ function remember(key: string, value: unknown, keepOnDisk: boolean) {
 function refresh<T>(key: string, loader: () => Promise<T>, keepOnDisk: boolean): Promise<T> {
   const existing = pending.get(key) as Promise<T> | undefined
   if (existing) return existing
+  const expectedGeneration = generation
   const task = loader().then(value => {
-    remember(key, value, keepOnDisk)
+    if (expectedGeneration !== generation) throw new Error('The session changed while loading.')
+    if (pending.get(key) === task) remember(key, value, keepOnDisk)
     return value
   }).finally(() => {
     if (pending.get(key) === task) pending.delete(key)
@@ -105,7 +113,9 @@ export async function cachedResource<T>(key: string, ttlMs: number, loader: () =
   maxStaleMs?: number
   persist?: boolean
 } = {}): Promise<T> {
+  const expectedGeneration = generation
   await hydrate()
+  if (expectedGeneration !== generation) throw new Error('The session changed while loading.')
   const entry = memory.get(key)
   const age = entry ? Date.now() - entry.at : Infinity
   if (!options.force && entry && age < ttlMs) return entry.value as T
@@ -118,6 +128,8 @@ export async function cachedResource<T>(key: string, ttlMs: number, loader: () =
 
 export async function clearApiCache() {
   generation += 1
+  if (persistTimer) clearTimeout(persistTimer)
+  persistTimer = undefined
   memory.clear()
   pending.clear()
   persistentKeys.clear()
@@ -135,11 +147,13 @@ export async function clearApiCache() {
 
 export function invalidateApiCache(prefix: string) {
   let changed = false
+  for (const key of pending.keys()) {
+    if (key.startsWith(prefix)) pending.delete(key)
+  }
   for (const key of memory.keys()) {
     if (!key.startsWith(prefix)) continue
     memory.delete(key)
-    persistentKeys.delete(key)
-    changed = true
+    changed = persistentKeys.delete(key) || changed
   }
   if (changed) persist()
 }

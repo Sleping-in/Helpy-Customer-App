@@ -184,7 +184,13 @@ module.exports = ({ config }) => {
     ios: {
       ...config.ios,
       ...(storeIos && { bundleIdentifier: storeIosBundleId, appleTeamId: 'M3YSHY869Z' }),
-      ...(iosFirebase && { googleServicesFile: iosFirebase }),
+      ...(iosFirebase && {
+        googleServicesFile: iosFirebase,
+        infoPlist: {
+          ...config.ios?.infoPlist,
+          UIBackgroundModes: [...new Set([...(config.ios?.infoPlist?.UIBackgroundModes ?? []), 'remote-notification'])],
+        },
+      }),
     },
     android: {
       ...config.android,

@@ -1,6 +1,6 @@
 import { randomUUID } from 'expo-crypto'
 import type { AppLanguage } from './app-language'
-import type { ChatAttachment, ChatAttachmentUpload } from './chat-attachment'
+import { DEFAULT_CHAT_DOCUMENT_LIMIT_KB, type ChatAttachment, type ChatAttachmentUpload } from './chat-attachment'
 import { helpyApiUrl, request } from './helpy-api'
 
 export const bookingChatNotification = 'booking_chat_message'
@@ -26,6 +26,7 @@ export type JobThread = {
   service: string
   canSend: boolean
   hasHistory: boolean
+  documentUploadLimitKb: number
   beforeId?: string
   messages: ChatMessage[]
 }
@@ -39,11 +40,7 @@ type ChatRow = {
   read?: string
   photo?: boolean
   photo_url?: string | null
-  attachment_url?: string | null
-  attachment_name?: string | null
-  attachment_mime_type?: string | null
-  attachment_size?: number | null
-  attachment_kind?: ChatAttachment['kind'] | null
+  document_name?: string | null
 }
 
 export type BookingChatStatus = {
@@ -56,28 +53,25 @@ function chatPath(bookingId: string) {
 }
 
 function mapMessage(bookingId: string, row: ChatRow): ChatMessage {
-  const attachmentUrl = row.photo
-    ? helpyApiUrl(chatPath(bookingId) + '/messages/' + encodeURIComponent(row.id) + '/photo')
-    : row.attachment_url ?? row.photo_url ?? undefined
-  const mimeType = row.attachment_mime_type ?? (row.photo || row.photo_url ? 'image/jpeg' : '')
-  const kind = row.attachment_kind ?? (mimeType.startsWith('image/') ? 'image' : 'file')
-  const attachment = attachmentUrl ? {
-    uri: attachmentUrl,
-    name: row.attachment_name || (kind === 'image' ? 'Photo' : 'Attachment'),
-    mimeType,
-    size: row.attachment_size ?? 0,
-    kind,
-  } satisfies ChatAttachment : undefined
+  const messagePath = chatPath(bookingId) + '/messages/' + encodeURIComponent(row.id)
+  const photoUrl = row.photo ? helpyApiUrl(messagePath + '/photo') : row.photo_url ?? undefined
+  const attachment: ChatAttachment | undefined = row.document_name ? {
+    uri: helpyApiUrl(messagePath + '/document'),
+    name: row.document_name,
+    mimeType: 'application/pdf',
+    size: 0,
+    kind: 'pdf',
+  } : photoUrl ? { uri: photoUrl, name: 'Photo', mimeType: 'image/jpeg', size: 0, kind: 'image' } : undefined
   return {
     id: row.id,
     clientId: row.client_id,
     fromId: String(row.sender_id),
-    body: row.body,
-    type: attachment ? (kind === 'image' ? 'image' : 'file') : 'text',
+    body: row.document_name && row.body === row.document_name ? '' : row.body,
+    type: attachment ? (attachment.kind === 'image' ? 'image' : 'file') : 'text',
     sent: row.sent,
     read: row.read ?? '',
     attachment,
-    photoUrl: kind === 'image' ? attachmentUrl : undefined,
+    photoUrl,
     privatePhoto: Boolean(row.photo),
   }
 }
@@ -86,11 +80,15 @@ export async function getChatMessages(bookingId: string, signal?: AbortSignal, b
   const thread = await request<{
     own_id: number; peer_name: string | null; reference: string; service: string | null; scheduled_at: number | null
     can_send: boolean; has_legacy_history: boolean; before_id: number | null; messages: ChatRow[]
+    document_upload_limit_kb?: number
   }>(chatPath(bookingId), { signal, query: beforeId ? { before_id: beforeId } : undefined })
+  const documentLimit = thread.document_upload_limit_kb
   return {
     ownId: String(thread.own_id), peerName: thread.peer_name ?? '', reference: thread.reference,
     service: thread.service ?? '', scheduledAt: thread.scheduled_at ?? undefined,
     canSend: thread.can_send, hasHistory: thread.has_legacy_history,
+    documentUploadLimitKb: documentLimit && Number.isFinite(documentLimit) && documentLimit > 0
+      ? documentLimit : DEFAULT_CHAT_DOCUMENT_LIMIT_KB,
     beforeId: thread.before_id ? String(thread.before_id) : undefined,
     messages: thread.messages.map(message => mapMessage(bookingId, message)),
   }
@@ -162,13 +160,7 @@ export async function sendChatMessage(bookingId: string, message: ChatMessage, a
   const data = { client_id: message.clientId ?? message.id, body: message.body }
   const saved = await request<ChatRow>(chatPath(bookingId) + '/messages', attachment
     ? {
-        multipart: {
-          ...data,
-          attachment,
-          attachment_name: attachment.name,
-          attachment_mime_type: attachment.mimeType,
-          attachment_size: attachment.size,
-        },
+        multipart: { ...data, [attachment.kind === 'image' ? 'image' : 'document']: attachment },
       }
     : { json: data })
   return mapMessage(bookingId, saved)

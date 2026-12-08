@@ -10,6 +10,7 @@ export type PushStatus = 'unavailable' | 'permission' | 'sign-in' | 'enabled'
 let loadingClient: Promise<PushClient | undefined> | undefined
 let registered: Registration | undefined
 let pending: (Registration & { job: Promise<void> }) | undefined
+let releasedSession: string | undefined
 
 export function hasNativeFirebase() {
   return (Platform.OS === 'ios' || Platform.OS === 'android') &&
@@ -71,11 +72,10 @@ export async function syncPushRegistration(prompt = false): Promise<PushStatus> 
   const client = await loadPushClient()
   if (!client) return 'unavailable'
   const accessToken = await readAccessToken()
-  if (!accessToken || !await hasUserSession()) return 'sign-in'
+  if (!accessToken || accessToken === releasedSession || !await hasUserSession()) return 'sign-in'
   const allowed = await pushAllowed(client, prompt)
-  if (!allowed && registered?.accessToken !== accessToken) return 'permission'
   const token = allowed ? await deviceToken(client) : ''
-  if (accessToken !== await readAccessToken()) return 'sign-in'
+  if (accessToken === releasedSession || accessToken !== await readAccessToken()) return 'sign-in'
   if (registered?.accessToken === accessToken && registered.token === token) return allowed ? 'enabled' : 'permission'
   if (pending) {
     const same = pending.accessToken === accessToken && pending.token === token
@@ -83,7 +83,7 @@ export async function syncPushRegistration(prompt = false): Promise<PushStatus> 
     return same ? allowed ? 'enabled' : 'permission' : syncPushRegistration()
   }
   const job = saveCustomerDeviceToken(accessToken, client.platform, token).then(async () => {
-    if (accessToken === await readAccessToken()) registered = token ? { accessToken, token } : undefined
+    if (accessToken !== releasedSession && accessToken === await readAccessToken()) registered = { accessToken, token }
   }).finally(() => { if (pending?.job === job) pending = undefined })
   pending = { accessToken, token, job }
   await job
@@ -91,7 +91,9 @@ export async function syncPushRegistration(prompt = false): Promise<PushStatus> 
 }
 
 export async function releasePushRegistration() {
+  releasedSession = await readAccessToken() ?? undefined
   registered = undefined
+  await pending?.job.catch(() => undefined)
   const client = await loadPushClient()
   if (!client) return
   if (client.messaging.isAutoInitEnabled) {

@@ -30,30 +30,26 @@ export type SessionKind = 'guest' | 'user'
 
 export async function readAccessToken() {
   if (accessTokenCache !== undefined) return accessTokenCache
-  accessTokenLoading ??= SecureStore.getItemAsync(ACCESS_TOKEN_KEY)
+  const loading = accessTokenLoading ??= SecureStore.getItemAsync(ACCESS_TOKEN_KEY)
   try {
-    accessTokenCache = await accessTokenLoading
+    const token = await loading
+    if (accessTokenLoading === loading) accessTokenCache = token
   } finally {
-    accessTokenLoading = undefined
+    if (accessTokenLoading === loading) accessTokenLoading = undefined
   }
-  return accessTokenCache
+  return accessTokenCache ?? null
 }
 
 async function readSessionKind() {
   if (sessionKindCache !== undefined) return sessionKindCache
-  sessionKindLoading ??= SecureStore.getItemAsync(SESSION_KIND_KEY)
-  let value: string | null
+  const loading = sessionKindLoading ??= SecureStore.getItemAsync(SESSION_KIND_KEY)
   try {
-    value = await sessionKindLoading
+    const kind = await loading
+    if (sessionKindLoading === loading) sessionKindCache = kind === 'guest' || kind === 'user' ? kind : null
   } finally {
-    sessionKindLoading = undefined
+    if (sessionKindLoading === loading) sessionKindLoading = undefined
   }
-  if (value === 'guest' || value === 'user') {
-    sessionKindCache = value
-  } else {
-    sessionKindCache = null
-  }
-  return sessionKindCache
+  return sessionKindCache ?? null
 }
 
 export async function hasUserSession() {
@@ -66,17 +62,17 @@ export async function hasUserSession() {
 
 export async function readSessionUserId() {
   if (sessionUserIdCache !== undefined) return sessionUserIdCache
-  sessionUserIdLoading ??= SecureStore.getItemAsync(SESSION_USER_ID_KEY)
+  const loading = sessionUserIdLoading ??= SecureStore.getItemAsync(SESSION_USER_ID_KEY)
   try {
-    sessionUserIdCache = await sessionUserIdLoading
+    const userId = await loading
+    if (sessionUserIdLoading === loading) sessionUserIdCache = userId
   } finally {
-    sessionUserIdLoading = undefined
+    if (sessionUserIdLoading === loading) sessionUserIdLoading = undefined
   }
-  return sessionUserIdCache
+  return sessionUserIdCache ?? null
 }
 
 export async function writeSession(token: string, kind: SessionKind, userId?: string) {
-  await clearApiCache()
   await Promise.all([
     SecureStore.deleteItemAsync(FIREBASE_CUSTOM_TOKEN_KEY),
     SecureStore.deleteItemAsync(FIREBASE_SESSION_KEY),
@@ -92,6 +88,7 @@ export async function writeSession(token: string, kind: SessionKind, userId?: st
   accessTokenLoading = undefined
   sessionKindLoading = undefined
   sessionUserIdLoading = undefined
+  await clearApiCache()
   resetBookingSession()
 }
 
@@ -105,6 +102,12 @@ export async function getOrCreateDeviceId() {
 }
 
 export async function clearSession() {
+  accessTokenCache = null
+  sessionKindCache = null
+  sessionUserIdCache = null
+  accessTokenLoading = undefined
+  sessionKindLoading = undefined
+  sessionUserIdLoading = undefined
   await Promise.all([
     SecureStore.deleteItemAsync(ACCESS_TOKEN_KEY),
     SecureStore.deleteItemAsync(SESSION_KIND_KEY),
@@ -115,12 +118,6 @@ export async function clearSession() {
     SecureStore.deleteItemAsync(FIREBASE_SESSION_KEY),
     clearApiCache(),
   ])
-  accessTokenCache = null
-  sessionKindCache = null
-  sessionUserIdCache = null
-  accessTokenLoading = undefined
-  sessionKindLoading = undefined
-  sessionUserIdLoading = undefined
   resetBookingSession()
 }
 

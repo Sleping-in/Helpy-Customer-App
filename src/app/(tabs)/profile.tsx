@@ -8,6 +8,7 @@ import { BookingSheet } from '../../components/booking/BookingSheet'
 import { BookingButton, BookingHeader, bookingColors, ui } from '../../components/booking/BookingUI'
 import { saveAppLanguage, useAppLanguage, type AppLanguage } from '../../lib/app-language'
 import { releasePushRegistration } from '../../lib/firebase-push'
+import { clearCustomerBookingActivity } from '../../components/booking/BookingActivitySync'
 import {
   deleteCustomerAccount, getProfile, HelpyApiError, logout, updateCustomerLanguage, updateProfile,
   type HelpyProfile, type PhotoUpload,
@@ -148,6 +149,7 @@ export default function ProfileScreen() {
     operation.current += 1
     try {
       await clearSession()
+      await clearCustomerBookingActivity().catch(() => undefined)
     } finally {
       setPanel(undefined)
       setState({ issue: 'sign-in' })

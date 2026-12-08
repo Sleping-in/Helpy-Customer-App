@@ -1,5 +1,5 @@
 import { useAppLanguage } from '../../lib/app-language'
-import { Redirect, router, useNavigation, type NativeStackNavigationProp } from 'expo-router'
+import { Redirect, router, useLocalSearchParams, useNavigation, type NativeStackNavigationProp } from 'expo-router'
 import { useEffect, useRef, useState } from 'react'
 import { Keyboard, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native'
 import { AuthErrorNotice, AuthFieldError, invalidInput } from '../../components/auth/AuthFeedback'
@@ -14,6 +14,7 @@ const CODE_LENGTH = 6
 
 export default function VerifyScreen() {
   const { t } = useAppLanguage()
+  const { returnTo } = useLocalSearchParams<{ returnTo?: string }>()
   const { attempt } = useAuthState()
   const navigation = useNavigation<NativeStackNavigationProp<{ verify: undefined }>>()
   const [code, setCode] = useState('')
@@ -57,7 +58,7 @@ export default function VerifyScreen() {
       const session = await finishVerification(details, code)
       await activateAuthSession(session)
       Keyboard.dismiss()
-      router.dismissTo('/home')
+      router.dismissTo(returnTo === 'giveaway' ? '/giveaway' : '/home')
     })
   }
 

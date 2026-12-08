@@ -1,5 +1,5 @@
 import { useAppLanguage } from '../../lib/app-language'
-import { Link, router } from 'expo-router'
+import { Link, router, useLocalSearchParams } from 'expo-router'
 import { useRef, useState } from 'react'
 import { Platform, Text, TextInput, View } from 'react-native'
 import { AuthErrorNotice, AuthFieldError, invalidInput } from '../../components/auth/AuthFeedback'
@@ -13,6 +13,8 @@ import { qatarPhone, toInternationalPhone } from '../../lib/phone'
 
 export default function SignUpScreen() {
   const { t } = useAppLanguage()
+  const { returnTo } = useLocalSearchParams<{ returnTo?: string }>()
+  const params = returnTo === 'giveaway' ? { returnTo } : undefined
   const [name, setName] = useState('')
   const [email, setEmail] = useState('')
   const [phone, setPhone] = useState(qatarPhone)
@@ -36,14 +38,14 @@ export default function SignUpScreen() {
       await startVerification(attempt)
       setSocialSession(null)
       setAttempt(attempt)
-      router.push('/verify')
+      router.push({ pathname: '/verify', params })
     })
   }
 
   return (
     <AuthPanel title={t('Create an account')} illustration={require('../../../assets/helpy/helper-sign-up.png')} busy={busy} tallForm footer={<>
       <AuthButton label={notice?.kind === 'connection' ? t('Try again') : t('Send code')} onPress={submit} busy={busy} />
-      <Text style={authForm.switch}>{t('Already have an account?')} <Link href="/sign-in" style={authForm.link}>{t('Sign in')}</Link></Text>
+      <Text style={authForm.switch}>{t('Already have an account?')} <Link href={{ pathname: '/sign-in', params }} style={authForm.link}>{t('Sign in')}</Link></Text>
     </>}>
       <View style={authForm.field}>
         <Text style={authForm.label}>{t('Full name')}</Text>

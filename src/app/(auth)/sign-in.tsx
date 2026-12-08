@@ -1,4 +1,4 @@
-import { Link, router } from 'expo-router'
+import { Link, router, useLocalSearchParams } from 'expo-router'
 import { useEffect, useRef, useState } from 'react'
 import { Text, type TextInput } from 'react-native'
 import { AuthErrorNotice } from '../../components/auth/AuthFeedback'
@@ -13,6 +13,8 @@ import { qatarPhone, toInternationalPhone } from '../../lib/phone'
 
 export default function SignInScreen() {
   const { t } = useAppLanguage()
+  const { returnTo } = useLocalSearchParams<{ returnTo?: string }>()
+  const params = returnTo === 'giveaway' ? { returnTo } : undefined
   const [email, setEmail] = useState('')
   const [phone, setPhone] = useState(qatarPhone)
   const [channel, setChannel] = useState<OtpChannel | null>(null)
@@ -52,14 +54,14 @@ export default function SignInScreen() {
       await startVerification(attempt)
       setSocialSession(null)
       setAttempt(attempt)
-      router.push('/verify')
+      router.push({ pathname: '/verify', params })
     })
   }
 
   return (
     <AuthPanel title={t('Sign in')} illustration={require('../../../assets/helpy/helper-reading-letter.png')} busy={busy} languageButton footer={<>
       <AuthButton label={connectionError ? t('Try again') : t('Send code')} busy={busy} onPress={submit} />
-      <Text style={authForm.switch}>{t('New to Helpy?')} <Link href="/sign-up" style={authForm.link}>{t('Create an account')}</Link></Text>
+      <Text style={authForm.switch}>{t('New to Helpy?')} <Link href={{ pathname: '/sign-up', params }} style={authForm.link}>{t('Create an account')}</Link></Text>
     </>}>
       {channel === 'sms'
         ? <PhoneField value={phone} inputRef={phoneRef} error={fieldError('phone')}

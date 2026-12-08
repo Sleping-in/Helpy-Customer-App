@@ -1,7 +1,7 @@
-import { router, useIsFocused } from 'expo-router'
+import { Link, router, useIsFocused } from 'expo-router'
 import { StatusBar } from 'expo-status-bar'
 import { useEffect, useState } from 'react'
-import { AppState, FlatList, Image, RefreshControl, StyleSheet, Text, useWindowDimensions, View } from 'react-native'
+import { AppState, FlatList, Image, Pressable, RefreshControl, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { AccountLoading, AccountNotice } from '../components/account/AccountUI'
 import { goBack, RoundButton } from '../components/booking/BookingUI'
@@ -79,17 +79,17 @@ function Leaderboard() {
           ) : null}
         </>
       ) : (
-        <>
+        <ScrollView contentContainerStyle={{ paddingBottom: bottom + space.lg }}>
           <GiveawayHero />
           {error ? (
             <AccountNotice
               icon={signIn ? 'person-outline' : 'cloud-offline-outline'}
               title={t(signIn ? 'Sign in to see your entries' : 'Couldn’t load the leaderboard')}
               action={t(signIn ? 'Sign in' : 'Try again')}
-              onPress={() => signIn ? router.push('/sign-in') : void load()}
+              onPress={() => signIn ? router.push({ pathname: '/sign-in', params: { returnTo: 'giveaway' } }) : void load()}
             />
           ) : loading ? <AccountLoading /> : null}
-        </>
+        </ScrollView>
       )}
     </View>
   )
@@ -111,6 +111,11 @@ function GiveawayHero({ campaign, receivedAt }: { campaign?: GiveawayCampaign; r
       <View style={styles.hero}>
         <View style={styles.heroNav}>
           <RoundButton icon={rtl ? 'arrow-forward' : 'arrow-back'} label={t('Go back')} onPress={goBack} white />
+          <Link href="/giveaway-rules" asChild>
+            <Pressable accessibilityRole="link" style={({ pressed }) => [styles.rulesLink, pressed && styles.rulesLinkPressed]}>
+              <Text style={styles.rulesLinkText}>{t('Official rules')}</Text>
+            </Pressable>
+          </Link>
         </View>
         <View style={[styles.heroBody, { minHeight: Math.max(218, artSize * 0.92 + 24) }]}>
           <Image source={helper} resizeMode="contain" style={[styles.heroArt, { width: artSize, height: artSize }]} accessible={false} />
@@ -230,7 +235,12 @@ const styles = StyleSheet.create({
   refreshBackdrop: { position: 'absolute', top: 0, start: 0, end: 0, height: '50%', backgroundColor: heroBlue },
   listContent: { flexGrow: 1, backgroundColor: colors.white },
   hero: { backgroundColor: heroBlue, overflow: 'hidden' },
-  heroNav: { paddingHorizontal: space.lg, paddingTop: space.sm, zIndex: 1 },
+  heroNav: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: space.md,
+    paddingHorizontal: space.lg, paddingTop: space.sm, zIndex: 1 },
+  rulesLink: { minHeight: 44, justifyContent: 'center', paddingHorizontal: space.md, borderRadius: radius.circle,
+    backgroundColor: '#ffffff24', flexShrink: 1 },
+  rulesLinkPressed: { backgroundColor: '#ffffff40' },
+  rulesLinkText: { color: colors.white, fontSize: 14, fontWeight: '700', textAlign: 'center' },
   heroBody: { justifyContent: 'center', paddingHorizontal: space.lg, paddingBottom: 71, paddingTop: space.sm },
   heroArt: { position: 'absolute', end: -22, bottom: 41 },
   heroCopy: { width: '55%', gap: space.sm },
